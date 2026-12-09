@@ -2,15 +2,18 @@
 <html lang="ja">
 <head>
   <meta charset="UTF-8" />
-  <title>MediaPipe + Three.js 片手ジェスチャー6DoF 安定化版 (N4020最適化)</title>
+  <title>MediaPipe (Web Worker) + Three.js 6DoF 描画独立版 (N4020最適化)</title>
   <style>
     body { font-family: sans-serif; margin: 16px; background: #1a1a1a; color: #eee; }
     .controls { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin-bottom: 8px; }
+    .controls select {
+      background: #232730; color: #f1f5f9;
+      border: 1px solid #475569; border-radius: 4px; padding: 3px 6px;
+    }
     .legend { font-size: 13px; color: #cbd5e1; margin-bottom: 10px; }
     .workspace { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start; }
     .stage { width: 640px; }
     .container { position: relative; width: 640px; height: 480px; overflow: hidden; }
-    /* 内部解像度480x360を640x480へ拡大表示してGPU帯域を削減 */
     #threeCanvas { width: 640px; height: 480px; display: block; background: #111; }
     #gestureBadge {
       position: absolute; left: 10px; top: 10px;
@@ -33,7 +36,6 @@
       width: 160px; height: 120px;
       border: 1px solid #555; transform: scaleX(-1);
     }
-    /* display:noneは一部ブラウザでデコード停止するため1px透明化で合成負荷のみ削減 */
     #video.preview-hidden {
       width: 1px; height: 1px;
       opacity: 0; border: none; pointer-events: none;
@@ -50,11 +52,7 @@
       transition: opacity 0.15s;
     }
     .buffer-panel.disabled { opacity: 0.45; }
-    .buffer-panel h3 {
-      margin: 0 0 10px 0;
-      font-size: 14px;
-      color: #f8fafc;
-    }
+    .buffer-panel h3 { margin: 0 0 10px 0; font-size: 14px; color: #f8fafc; }
     .preset-row { display: flex; gap: 6px; margin-bottom: 12px; }
     .preset-row button {
       flex: 1; padding: 4px 6px; font-size: 12px;
@@ -86,6 +84,13 @@
   <div class="controls">
     <button id="startBtn">カメラ開始</button>
     <button id="resetBtn">姿勢リセット</button>
+    <label>
+      推論Worker:
+      <select id="delegateSelect">
+        <option value="GPU" selected>GPU</option>
+        <option value="CPU">CPU (GPU競合回避)</option>
+      </select>
+    </label>
     <label><input type="checkbox" id="filterToggle" checked /> 1€フィルタ</label>
     <label><input type="checkbox" id="bufferToggle" checked /> 時間バッファ</label>
     <label><input type="checkbox" id="invertDepthToggle" checked /> 奥行き反転</label>
@@ -179,22 +184,110 @@
 
   <script type="module">
     import * as THREE from "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js";
-    import {
-      FilesetResolver,
-      HandLandmarker
-    } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/+esm";
 
-    // --- 安定化スケジュール定数（N4020向け） ---
+    // --- 安定化スケジュール定数 ---
     const RENDER_WIDTH = 480;
     const RENDER_HEIGHT = 360;
     const TARGET_RENDER_FPS = 30;
     const RENDER_INTERVAL_MS = 1000 / TARGET_RENDER_FPS;
-    const RENDER_TOLERANCE_MS = 2.0;        // 60Hzモニタで正確に2フレームに1回描画するための余裕
+    const RENDER_TOLERANCE_MS = 2.0;
 
-    const ACTIVE_INFER_INTERVAL_MS = 100;   // 手検出中: 最大10fps
-    const IDLE_INFER_INTERVAL_MS = 280;     // 手未検出アイドル時: 約3.5fpsへ間引き
-    const MIN_COOLDOWN_MS = 60;             // 推論完了後に必ず確保するCPU休止時間
-    const UI_UPDATE_INTERVAL_MS = 250;      // DOM書き換えの集約間隔
+    const ACTIVE_INFER_INTERVAL_MS = 100; // 手検出中: 最大10fps
+    const IDLE_INFER_INTERVAL_MS = 280;   // 手未検出アイドル時: 約3.5fps
+    const MIN_COOLDOWN_MS = 35;           // Worker推論完了後の休止時間
+    const UI_UPDATE_INTERVAL_MS = 250;
+
+    // --- MediaPipe 推論専用 Web Worker（単一HTML完結のインラインClassic Worker） ---
+    // Classic WorkerにすることでMediaPipe内部のimportScripts(WASMローダー)がそのまま動作する
+    const WORKER_SOURCE = [
+      'self.exports = {};',
+      'self.module = { exports: self.exports };',
+      'importScripts("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.cjs");',
+      'const visionPkg = (self.module && self.module.exports && self.module.exports.HandLandmarker)',
+      '  ? self.module.exports',
+      '  : self.exports;',
+      'const FilesetResolver = visionPkg.FilesetResolver;',
+      'const HandLandmarker = visionPkg.HandLandmarker;',
+      'const WASM_ROOT = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm";',
+      'const MODEL_PATH = "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task";',
+      'let vision = null;',
+      'let handLandmarker = null;',
+      'let lastMpTimestamp = 0;',
+      'let currentDelegate = "GPU";',
+      '',
+      'async function createLandmarker(delegate) {',
+      '  if (handLandmarker) {',
+      '    handLandmarker.close();',
+      '    handLandmarker = null;',
+      '  }',
+      '  if (!vision) {',
+      '    vision = await FilesetResolver.forVisionTasks(WASM_ROOT);',
+      '  }',
+      '  return HandLandmarker.createFromOptions(vision, {',
+      '    baseOptions: { modelAssetPath: MODEL_PATH, delegate: delegate },',
+      '    runningMode: "VIDEO",',
+      '    numHands: 1',
+      '  });',
+      '}',
+      '',
+      'self.onmessage = async function (e) {',
+      '  const msg = e.data;',
+      '  if (msg.type === "init") {',
+      '    const requested = msg.delegate || "GPU";',
+      '    let fallback = false;',
+      '    try {',
+      '      handLandmarker = await createLandmarker(requested);',
+      '      currentDelegate = requested;',
+      '    } catch (err) {',
+      '      if (requested === "GPU") {',
+      '        try {',
+      '          handLandmarker = await createLandmarker("CPU");',
+      '          currentDelegate = "CPU";',
+      '          fallback = true;',
+      '        } catch (cpuErr) {',
+      '          self.postMessage({ type: "error", message: cpuErr.message || String(cpuErr) });',
+      '          return;',
+      '        }',
+      '      } else {',
+      '        self.postMessage({ type: "error", message: err.message || String(err) });',
+      '        return;',
+      '      }',
+      '    }',
+      '    self.postMessage({ type: "ready", delegate: currentDelegate, fallback: fallback });',
+      '    return;',
+      '  }',
+      '',
+      '  if (msg.type === "infer") {',
+      '    const bitmap = msg.bitmap;',
+      '    if (!handLandmarker) {',
+      '      if (bitmap) bitmap.close();',
+      '      self.postMessage({ type: "dropped" });',
+      '      return;',
+      '    }',
+      '    try {',
+      '      const t0 = performance.now();',
+      '      const mpTs = Math.max(Math.floor(msg.captureTime), lastMpTimestamp + 1);',
+      '      lastMpTimestamp = mpTs;',
+      '      const res = handLandmarker.detectForVideo(bitmap, mpTs);',
+      '      const durationMs = performance.now() - t0;',
+      '      const landmarks = (res.landmarks && res.landmarks.length > 0) ? res.landmarks[0] : null;',
+      '      const worldLandmarks = (res.worldLandmarks && res.worldLandmarks.length > 0) ? res.worldLandmarks[0] : null;',
+      '      self.postMessage({',
+      '        type: "result",',
+      '        captureTime: msg.captureTime,',
+      '        aspect: msg.aspect,',
+      '        durationMs: durationMs,',
+      '        landmarks: landmarks,',
+      '        worldLandmarks: worldLandmarks',
+      '      });',
+      '    } catch (err) {',
+      '      self.postMessage({ type: "inferError", message: err.message || String(err) });',
+      '    } finally {',
+      '      if (bitmap) bitmap.close();',
+      '    }',
+      '  }',
+      '};'
+    ].join("\n");
 
     // --- バッファ設定の一元管理 ---
     const BUFFER_PRESETS = {
@@ -328,7 +421,7 @@
       }
     }
 
-    // --- MediaPipe 実測FPS・推論時間トラッカー（直近1.5秒リングバッファ） ---
+    // --- MediaPipe 実測FPS・推論時間トラッカー（直近1.5秒） ---
     class InferPerfTracker {
       constructor(windowMs = 1500, capacity = 48) {
         this.windowMs = windowMs;
@@ -369,6 +462,40 @@
         const fps = (n >= 2 && newest > oldest) ? ((n - 1) * 1000) / (newest - oldest) : 0;
         const avgMs = n > 0 ? sumMs / n : 0;
         return { fps, avgMs, maxMs };
+      }
+    }
+
+    // --- Three.js 描画FPSトラッカー（1秒移動平均で丸め誤差を解消） ---
+    class RenderPerfTracker {
+      constructor(windowMs = 1000, capacity = 120) {
+        this.windowMs = windowMs;
+        this.capacity = capacity;
+        this.times = new Float64Array(capacity);
+        this.count = 0;
+        this.idx = 0;
+      }
+
+      record(nowMs) {
+        this.times[this.idx] = nowMs;
+        this.idx = (this.idx + 1) % this.capacity;
+        if (this.count < this.capacity) this.count++;
+      }
+
+      getFps(nowMs) {
+        const cutoff = nowMs - this.windowMs;
+        let n = 0;
+        let oldest = Infinity;
+        let newest = -Infinity;
+
+        for (let i = 0; i < this.count; i++) {
+          const t = this.times[i];
+          if (t >= cutoff) {
+            n++;
+            if (t < oldest) oldest = t;
+            if (t > newest) newest = t;
+          }
+        }
+        return (n >= 2 && newest > oldest) ? ((n - 1) * 1000) / (newest - oldest) : 0;
       }
     }
 
@@ -461,6 +588,7 @@
     const info = document.getElementById("info");
     const startBtn = document.getElementById("startBtn");
     const resetBtn = document.getElementById("resetBtn");
+    const delegateSelect = document.getElementById("delegateSelect");
     const filterToggle = document.getElementById("filterToggle");
     const bufferToggle = document.getElementById("bufferToggle");
     const invertDepthToggle = document.getElementById("invertDepthToggle");
@@ -505,7 +633,7 @@
       }
     };
 
-    // --- 1. Three.js の軽量セットアップ（内部解像度 480x360） ---
+    // --- 1. Three.js の軽量セットアップ ---
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0x181c24);
 
@@ -565,11 +693,11 @@
     grid.position.y = FLOOR_Y;
     scene.add(grid);
 
-    // --- 2. MediaPipe・バッファ・計測インスタンス ---
+    // --- 2. フィルタ・バッファ・計測インスタンス ---
     const BASE_PALM_SIZE = 0.18;
     const DEPTH_GAIN = 3.0;
     const PINCH_START_RATIO = 0.34;
-    const PINCH_END_RATIO = 0.40;
+    const PINCH_END_RATIO = 0.48;
 
     const medianX = new MedianBuffer(bufferConfig.medianWindow, 5);
     const medianY = new MedianBuffer(bufferConfig.medianWindow, 5);
@@ -582,6 +710,7 @@
       32
     );
     const inferPerf = new InferPerfTracker(1500, 48);
+    const renderPerf = new RenderPerfTracker(1000, 120);
 
     const filterX = new OneEuroFilter(1.2, 0.4);
     const filterY = new OneEuroFilter(1.2, 0.4);
@@ -645,16 +774,21 @@
 
     applyBufferConfig();
 
-    // スケジュール・DOM集約用ステート
-    let handLandmarker = null;
+    // Worker・スケジュール・DOM集約ステート
+    let inferWorker = null;
+    let workerReady = false;
+    let workerBusy = false;
+    let frameCapturePending = false;
+    let activeDelegate = delegateSelect.value;
+    let pendingInitResolve = null;
+    let pendingInitReject = null;
+
     let nextInferAllowedTime = 0;
-    let lastMpTimestamp = 0;
     let lastVideoTime = -1;
     let skippedFramesInWindow = 0;
-
     let lastRenderTime = 0;
     let lastUiUpdateTime = 0;
-    let renderFrameCount = 0;
+    let animStarted = false;
 
     let pendingInfoText = "待機中...";
     let renderedInfoText = "待機中...";
@@ -720,7 +854,6 @@
       return { isOpenPalm, isPeace };
     }
 
-    // 3Dオブジェクト色のみ即時反映し、バッジDOM更新は変化時／定期フラッシュへ集約
     function setActionUI(action, label) {
       if (action === "grab") {
         cubeMaterial.color.setHex(COLOR_GRAB);
@@ -732,7 +865,6 @@
       pendingBadgeAction = action;
       pendingBadgeLabel = label;
 
-      // モード種別が変わった瞬間だけは即時反映して操作感を損なわない
       if (action !== renderedBadgeAction) {
         flushBadgeDOM();
       }
@@ -768,24 +900,20 @@
       }
     }
 
-    // DOM更新を250msごとに集約（#perfBadge・#info・#gestureBadge）
     function flushPeriodicUI(now) {
       if (lastUiUpdateTime === 0) {
         lastUiUpdateTime = now;
-        renderFrameCount = 0;
         return;
       }
-      const elapsed = now - lastUiUpdateTime;
-      if (elapsed < UI_UPDATE_INTERVAL_MS) return;
-
-      const renderFps = (renderFrameCount * 1000) / elapsed;
-      renderFrameCount = 0;
+      if (now - lastUiUpdateTime < UI_UPDATE_INTERVAL_MS) return;
       lastUiUpdateTime = now;
 
+      const renderFps = renderPerf.getFps(now);
       const stats = inferPerf.getStats(now);
       const mpFpsText = stats.fps > 0 ? stats.fps.toFixed(1) : "--";
       const avgMsText = stats.avgMs > 0 ? stats.avgMs.toFixed(1) : "--";
       const maxMsText = stats.maxMs > 0 ? Math.round(stats.maxMs) : "--";
+      const renderFpsText = renderFps > 0 ? renderFps.toFixed(1) : "--";
       const modeTag = hasDetectedHand ? "ACT" : "IDLE";
 
       if (stats.avgMs > 85) {
@@ -797,8 +925,8 @@
       }
 
       perfBadge.innerHTML =
-        `MP: <b>${mpFpsText}</b> fps [${modeTag}] | 推論: <b>${avgMsText}</b> ms (max ${maxMsText})<br />` +
-        `3D: ${Math.round(renderFps)} fps | skip: ${skippedFramesInWindow}`;
+        `MP(${activeDelegate}): <b>${mpFpsText}</b> fps [${modeTag}] | 推論: <b>${avgMsText}</b> ms (max ${maxMsText})<br />` +
+        `3D: <b>${renderFpsText}</b> fps | skip: ${skippedFramesInWindow}`;
       skippedFramesInWindow = 0;
 
       if (pendingInfoText !== renderedInfoText) {
@@ -858,105 +986,34 @@
       setActionUI("idle", "パー / 待機中");
     }
 
-    filterToggle.addEventListener("change", resetFilters);
-    bufferToggle.addEventListener("change", () => {
-      resetBuffers();
-      bufferPanel.classList.toggle("disabled", !bufferToggle.checked);
-    });
-    invertDepthToggle.addEventListener("change", () => {
-      medianZ.reset();
-      filterZ.reset();
-    });
-    previewToggle.addEventListener("change", () => {
-      video.classList.toggle("preview-hidden", !previewToggle.checked);
-    });
+    // --- 3. Worker からの推論結果処理（メインスレッド上の軽量数値計算のみ） ---
+    function processInferenceResult(msg) {
+      const now = performance.now();
+      const captureTime = msg.captureTime;
+      const aspect = msg.aspect;
+      const hand = msg.landmarks;
+      const worldHand = msg.worldLandmarks;
 
-    resetBtn.addEventListener("click", () => {
-      targetPos.set(0, 0, 0);
-      targetQuat.identity();
-      targetScale = 1.0;
-      resetBuffers();
-      resetAction();
-    });
-
-    async function initMediaPipe() {
-      info.textContent = "モデル読み込み中...";
-      const vision = await FilesetResolver.forVisionTasks(
-        "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm"
-      );
-      handLandmarker = await HandLandmarker.createFromOptions(vision, {
-        baseOptions: {
-          modelAssetPath:
-            "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task",
-          delegate: "GPU"
-        },
-        runningMode: "VIDEO",
-        numHands: 1
-      });
-    }
-
-    // カメラ解像度・FPSを軽量設定へ最適化（256x192 / 10〜15fps）
-    async function startCamera() {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: {
-          width: { ideal: 256, max: 320 },
-          height: { ideal: 192, max: 240 },
-          frameRate: { ideal: 10, max: 15 }
-        },
-        audio: false
-      });
-      video.srcObject = stream;
-      await new Promise((resolve) => (video.onloadeddata = resolve));
-    }
-
-    // --- 3. 推論処理（クールダウン・同一フレームスキップ・アイドル間引き対応） ---
-    function tryRunInference(now) {
-      if (!handLandmarker || video.readyState < 2) return;
-      if (now < nextInferAllowedTime) return;
-
-      // 同一ビデオフレームなら推論をスキップして無駄なGPU/CPU消費を回避
-      const currentVideoTime = video.currentTime;
-      if (currentVideoTime === lastVideoTime) {
-        skippedFramesInWindow++;
-        return;
-      }
-      lastVideoTime = currentVideoTime;
-
-      const inferStart = performance.now();
-      const mpTimestamp = Math.max(Math.floor(inferStart), lastMpTimestamp + 1);
-      lastMpTimestamp = mpTimestamp;
-
-      const result = handLandmarker.detectForVideo(video, mpTimestamp);
-      const inferEnd = performance.now();
-      const inferDurationMs = inferEnd - inferStart;
-      inferPerf.record(inferEnd, inferDurationMs);
+      inferPerf.record(now, msg.durationMs);
 
       const useFilter = filterToggle.checked;
       const useBuffer = bufferToggle.checked;
 
-      if (result.landmarks && result.landmarks.length > 0) {
+      if (hand) {
         hasDetectedHand = true;
         handLostStartTime = null;
-
-        const hand = result.landmarks[0];
-        const worldHand = result.worldLandmarks && result.worldLandmarks.length > 0
-          ? result.worldLandmarks[0]
-          : null;
 
         const wrist = hand[0];
         const thumbTip = hand[4];
         const indexTip = hand[8];
         const midMcp = hand[9];
 
-        const aspect = (video.videoWidth && video.videoHeight)
-          ? (video.videoWidth / video.videoHeight)
-          : (4 / 3);
         const palmSize = Math.hypot((wrist.x - midMcp.x) * aspect, wrist.y - midMcp.y);
         const depthRatio = BASE_PALM_SIZE / Math.max(palmSize, 0.05);
         const depthSign = invertDepthToggle.checked ? 1 : -1;
         const rawZ = THREE.MathUtils.clamp(Math.log2(depthRatio) * DEPTH_GAIN * depthSign, -3.5, 2.5);
 
-        const tSec = inferStart / 1000;
+        const tSec = captureTime / 1000;
         const mz = useBuffer ? medianZ.push(rawZ) : rawZ;
         const fz = useFilter ? filterZ.filter(mz, tSec) : mz;
 
@@ -988,16 +1045,16 @@
 
         const pose = detectHandPose(worldHand || hand, pinchRatio);
         const rawGesture = pose.isPeace ? "peace" : (pose.isOpenPalm ? "open" : "other");
-        gestureBuf.push(rawGesture, inferStart);
+        gestureBuf.push(rawGesture, captureTime);
 
-        const peaceConfirmed = useBuffer ? gestureBuf.isConfirmed("peace", inferStart) : pose.isPeace;
-        const openConfirmed = useBuffer ? gestureBuf.isConfirmed("open", inferStart) : pose.isOpenPalm;
+        const peaceConfirmed = useBuffer ? gestureBuf.isConfirmed("peace", captureTime) : pose.isPeace;
+        const openConfirmed = useBuffer ? gestureBuf.isConfirmed("open", captureTime) : pose.isOpenPalm;
 
         if (activeAction === "grab") {
           const wantsRelease = pinchRatio > PINCH_END_RATIO || openConfirmed;
           if (wantsRelease) {
-            if (pinchReleaseStartTime === null) pinchReleaseStartTime = inferStart;
-            if (!useBuffer || (inferStart - pinchReleaseStartTime) >= bufferConfig.pinchReleaseMs) {
+            if (pinchReleaseStartTime === null) pinchReleaseStartTime = captureTime;
+            if (!useBuffer || (captureTime - pinchReleaseStartTime) >= bufferConfig.pinchReleaseMs) {
               resetAction();
             }
           } else {
@@ -1053,8 +1110,8 @@
           pendingInfoText = `待機中 | 手サイズ:${palmSize.toFixed(3)} z:${fz.toFixed(2)} | ピンチ比:${pinchRatio.toFixed(2)}`;
         }
       } else if (hasDetectedHand) {
-        if (handLostStartTime === null) handLostStartTime = inferStart;
-        const lostElapsed = inferStart - handLostStartTime;
+        if (handLostStartTime === null) handLostStartTime = captureTime;
+        const lostElapsed = captureTime - handLostStartTime;
 
         if (useBuffer && lostElapsed <= bufferConfig.handLostMs) {
           const remainMs = Math.max(0, Math.round(bufferConfig.handLostMs - lostElapsed));
@@ -1068,32 +1125,196 @@
           resetBuffers();
           resetAction();
           setActionUI("idle", "手未検出 (省電力待機)");
-          pendingInfoText = "手未検出：推論を約3.5fpsへ自動間引き中";
+          pendingInfoText = "手未検出：Worker推論を約3.5fpsへ自動間引き中";
         }
       } else {
         setActionUI("idle", "手未検出 (省電力待機)");
-        pendingInfoText = "手未検出：推論を約3.5fpsへ自動間引き中";
+        pendingInfoText = "手未検出：Worker推論を約3.5fpsへ自動間引き中";
       }
 
-      // 完了後クールダウン＋アイドル間引きに基づく次回推論時刻の決定
       const targetInterval = hasDetectedHand ? ACTIVE_INFER_INTERVAL_MS : IDLE_INFER_INTERVAL_MS;
-      nextInferAllowedTime = Math.max(inferStart + targetInterval, inferEnd + MIN_COOLDOWN_MS);
+      nextInferAllowedTime = Math.max(captureTime + targetInterval, now + MIN_COOLDOWN_MS);
     }
 
-    // --- 4. メインループ（Three.js 30fps制限 ＋ DOM更新250ms集約） ---
+    // --- 4. Worker 初期化と非同期フレーム送信 ---
+    function initWorker(delegate) {
+      if (!inferWorker) {
+        const blob = new Blob([WORKER_SOURCE], { type: "text/javascript" });
+        const workerUrl = URL.createObjectURL(blob);
+        inferWorker = new Worker(workerUrl);
+        URL.revokeObjectURL(workerUrl);
+
+        inferWorker.onmessage = (e) => {
+          const msg = e.data;
+          if (msg.type === "ready") {
+            workerReady = true;
+            workerBusy = false;
+            activeDelegate = msg.delegate;
+            delegateSelect.value = msg.delegate;
+            delegateSelect.disabled = false;
+            if (msg.fallback) {
+              pendingInfoText = "Worker内GPU非対応のためCPUモードへ自動切替しました";
+            }
+            if (pendingInitResolve) {
+              pendingInitResolve(msg);
+              pendingInitResolve = null;
+              pendingInitReject = null;
+            }
+            return;
+          }
+          if (msg.type === "error") {
+            workerReady = false;
+            workerBusy = false;
+            delegateSelect.disabled = false;
+            if (pendingInitReject) {
+              pendingInitReject(new Error(msg.message));
+              pendingInitResolve = null;
+              pendingInitReject = null;
+            } else {
+              pendingInfoText = `Workerエラー: ${msg.message}`;
+            }
+            return;
+          }
+          if (msg.type === "result") {
+            workerBusy = false;
+            processInferenceResult(msg);
+            return;
+          }
+          if (msg.type === "dropped" || msg.type === "inferError") {
+            workerBusy = false;
+            if (msg.type === "inferError") {
+              pendingInfoText = `推論エラー: ${msg.message}`;
+            }
+          }
+        };
+
+        inferWorker.onerror = (err) => {
+          workerReady = false;
+          workerBusy = false;
+          delegateSelect.disabled = false;
+          const errObj = new Error(err.message || "Workerの読み込みに失敗しました");
+          if (pendingInitReject) {
+            pendingInitReject(errObj);
+            pendingInitResolve = null;
+            pendingInitReject = null;
+          } else {
+            pendingInfoText = `Worker致命エラー: ${errObj.message}`;
+          }
+        };
+      }
+
+      workerReady = false;
+      delegateSelect.disabled = true;
+
+      return new Promise((resolve, reject) => {
+        pendingInitResolve = resolve;
+        pendingInitReject = reject;
+        inferWorker.postMessage({ type: "init", delegate });
+      });
+    }
+
+    function tryDispatchFrame(now) {
+      if (!workerReady || workerBusy || frameCapturePending || video.readyState < 2) return;
+      if (now < nextInferAllowedTime) return;
+
+      const currentVideoTime = video.currentTime;
+      if (currentVideoTime === lastVideoTime) {
+        skippedFramesInWindow++;
+        return;
+      }
+      lastVideoTime = currentVideoTime;
+      frameCapturePending = true;
+
+      const captureTime = now;
+      const aspect = (video.videoWidth && video.videoHeight)
+        ? (video.videoWidth / video.videoHeight)
+        : (4 / 3);
+
+      // 非同期にImageBitmapを生成し、ゼロコピー（Transferable）でWorkerへ渡す
+      createImageBitmap(video)
+        .then((bitmap) => {
+          frameCapturePending = false;
+          if (!workerReady || !inferWorker) {
+            bitmap.close();
+            return;
+          }
+          workerBusy = true;
+          inferWorker.postMessage(
+            { type: "infer", bitmap, captureTime, aspect },
+            [bitmap]
+          );
+        })
+        .catch(() => {
+          frameCapturePending = false;
+        });
+    }
+
+    // --- 5. イベント設定 ---
+    filterToggle.addEventListener("change", resetFilters);
+    bufferToggle.addEventListener("change", () => {
+      resetBuffers();
+      bufferPanel.classList.toggle("disabled", !bufferToggle.checked);
+    });
+    invertDepthToggle.addEventListener("change", () => {
+      medianZ.reset();
+      filterZ.reset();
+    });
+    previewToggle.addEventListener("change", () => {
+      video.classList.toggle("preview-hidden", !previewToggle.checked);
+    });
+
+    delegateSelect.addEventListener("change", async () => {
+      if (!inferWorker) return;
+      const nextDelegate = delegateSelect.value;
+      resetFilters();
+      resetBuffers();
+      pendingInfoText = `推論Workerを ${nextDelegate} モードへ切替中...`;
+      info.textContent = pendingInfoText;
+      renderedInfoText = pendingInfoText;
+      try {
+        const res = await initWorker(nextDelegate);
+        pendingInfoText = res.fallback
+          ? "Worker内GPU非対応のためCPUモードで稼働中"
+          : `推論Workerを ${res.delegate} モードへ切替完了`;
+      } catch (err) {
+        pendingInfoText = `切替エラー: ${err.message}`;
+      }
+    });
+
+    resetBtn.addEventListener("click", () => {
+      targetPos.set(0, 0, 0);
+      targetQuat.identity();
+      targetScale = 1.0;
+      resetBuffers();
+      resetAction();
+    });
+
+    async function startCamera() {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          width: { ideal: 256, max: 320 },
+          height: { ideal: 192, max: 240 },
+          frameRate: { ideal: 10, max: 15 }
+        },
+        audio: false
+      });
+      video.srcObject = stream;
+      await new Promise((resolve) => (video.onloadeddata = resolve));
+    }
+
+    // --- 6. メインスレッド描画ループ（推論から完全独立して30fps維持） ---
     function animate() {
       const now = performance.now();
 
-      // バックグラウンドタブ時は推論・描画を完全休止
       if (document.visibilityState === "visible") {
-        tryRunInference(now);
+        tryDispatchFrame(now);
 
         if (lastRenderTime === 0 || (now - lastRenderTime) >= (RENDER_INTERVAL_MS - RENDER_TOLERANCE_MS)) {
           const dtSec = lastRenderTime > 0
             ? Math.min((now - lastRenderTime) / 1000, 0.1)
             : (1 / TARGET_RENDER_FPS);
           lastRenderTime = now;
-          renderFrameCount++;
+          renderPerf.record(now);
 
           const cursorAlpha = 1 - Math.exp(-36 * dtSec);
           const cubeAlpha = 1 - Math.exp(-26 * dtSec);
@@ -1123,15 +1344,21 @@
 
     startBtn.addEventListener("click", async () => {
       startBtn.disabled = true;
+      info.textContent = "Workerモデル読み込み中...";
       try {
-        await initMediaPipe();
-        await startCamera();
+        await Promise.all([
+          initWorker(delegateSelect.value),
+          startCamera()
+        ]);
         const camInfo = `${video.videoWidth}x${video.videoHeight}`;
         setActionUI("idle", "手未検出 (省電力待機)");
-        pendingInfoText = `起動完了（カメラ実解像度: ${camInfo}）`;
+        pendingInfoText = `起動完了（Worker:${activeDelegate} / カメラ:${camInfo}）`;
         info.textContent = pendingInfoText;
         renderedInfoText = pendingInfoText;
-        requestAnimationFrame(animate);
+        if (!animStarted) {
+          animStarted = true;
+          requestAnimationFrame(animate);
+        }
       } catch (err) {
         info.textContent = `エラー: ${err.message}`;
         startBtn.disabled = false;
