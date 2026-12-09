@@ -1,0 +1,1059 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <title>MediaPipe + Three.js 片手ジェスチャー6DoF + バッファ調整UI (N4020軽量)</title>
+  <style>
+    body { font-family: sans-serif; margin: 16px; background: #1a1a1a; color: #eee; }
+    .controls { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin-bottom: 8px; }
+    .legend { font-size: 13px; color: #cbd5e1; margin-bottom: 10px; }
+    .workspace { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start; }
+    .stage { width: 640px; }
+    .container { position: relative; width: 640px; height: 480px; }
+    #threeCanvas { width: 640px; height: 480px; display: block; background: #111; }
+    #gestureBadge {
+      position: absolute; left: 10px; top: 10px;
+      padding: 6px 12px; border-radius: 6px;
+      font-size: 14px; font-weight: bold;
+      background: rgba(56, 189, 248, 0.25);
+      border: 1px solid #38bdf8; color: #e0f2fe;
+      pointer-events: none;
+    }
+    #perfBadge {
+      position: absolute; right: 10px; top: 10px;
+      padding: 6px 10px; border-radius: 6px;
+      font-family: monospace; font-size: 12px; line-height: 1.45;
+      background: rgba(15, 23, 42, 0.78);
+      border: 1px solid #475569; color: #e2e8f0;
+      text-align: right; pointer-events: none;
+    }
+    #video {
+      position: absolute; right: 8px; bottom: 8px;
+      width: 160px; height: 120px;
+      border: 1px solid #555; transform: scaleX(-1);
+    }
+    #info { margin-top: 8px; font-family: monospace; font-size: 13px; }
+
+    .buffer-panel {
+      width: 310px;
+      background: #232730;
+      border: 1px solid #3f4756;
+      border-radius: 8px;
+      padding: 12px 14px;
+      box-sizing: border-box;
+      transition: opacity 0.15s;
+    }
+    .buffer-panel.disabled { opacity: 0.45; }
+    .buffer-panel h3 {
+      margin: 0 0 10px 0;
+      font-size: 14px;
+      color: #f8fafc;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .preset-row {
+      display: flex;
+      gap: 6px;
+      margin-bottom: 12px;
+    }
+    .preset-row button {
+      flex: 1;
+      padding: 4px 6px;
+      font-size: 12px;
+      background: #334155;
+      color: #f1f5f9;
+      border: 1px solid #475569;
+      border-radius: 4px;
+      cursor: pointer;
+    }
+    .preset-row button:hover { background: #475569; }
+    .param-row { margin-bottom: 10px; }
+    .param-header {
+      display: flex;
+      justify-content: space-between;
+      font-size: 12px;
+      color: #cbd5e1;
+      margin-bottom: 3px;
+    }
+    .param-val { font-family: monospace; color: #38bdf8; font-weight: bold; }
+    .param-row input[type="range"] { width: 100%; margin: 0; }
+    .panel-footer {
+      display: flex;
+      gap: 8px;
+      margin-top: 12px;
+      padding-top: 10px;
+      border-top: 1px solid #334155;
+    }
+    .panel-footer button {
+      flex: 1;
+      padding: 5px 8px;
+      font-size: 12px;
+      background: #1e293b;
+      color: #e2e8f0;
+      border: 1px solid #475569;
+      border-radius: 4px;
+      cursor: pointer;
+    }
+    .panel-footer button:hover { background: #334155; }
+  </style>
+</head>
+<body>
+  <div class="controls">
+    <button id="startBtn">カメラ開始</button>
+    <button id="resetBtn">姿勢リセット</button>
+    <label><input type="checkbox" id="filterToggle" checked /> 1€フィルタ有効</label>
+    <label><input type="checkbox" id="bufferToggle" checked /> 時間ベースバッファ有効</label>
+    <label><input type="checkbox" id="invertDepthToggle" checked /> 奥行き反転（奥へ押す＝奥へ進む）</label>
+  </div>
+  <div class="legend">
+    操作: <b>パー</b>=待機・解除 ／ <b>ピンチ（カーソルを合わせてつまむ）</b>=3D移動＋回転 ／ <b>ピース（上下移動）</b>=拡大縮小
+  </div>
+
+  <div class="workspace">
+    <div class="stage">
+      <div class="container">
+        <canvas id="threeCanvas" width="640" height="480"></canvas>
+        <div id="gestureBadge">待機中</div>
+        <div id="perfBadge">MP: -- fps | 推論: -- ms<br />3D: -- fps</div>
+        <video id="video" autoplay playsinline muted></video>
+      </div>
+      <div id="info">待機中...</div>
+    </div>
+
+    <aside class="buffer-panel" id="bufferPanel">
+      <h3>バッファ数値調整</h3>
+      <div class="preset-row">
+        <button type="button" data-preset="fast">応答優先</button>
+        <button type="button" data-preset="balanced">標準</button>
+        <button type="button" data-preset="stable">安定優先</button>
+      </div>
+
+      <div class="param-row">
+        <div class="param-header">
+          <label for="paramMedianWindow">メディアン窓（スパイク除去）</label>
+          <span class="param-val" id="valMedianWindow">3 f</span>
+        </div>
+        <input type="range" id="paramMedianWindow" min="1" max="5" step="2" value="3" />
+      </div>
+
+      <div class="param-row">
+        <div class="param-header">
+          <label for="paramHandLost">手ロスト猶予</label>
+          <span class="param-val" id="valHandLost">400 ms</span>
+        </div>
+        <input type="range" id="paramHandLost" min="0" max="1000" step="20" value="400" />
+      </div>
+
+      <div class="param-row">
+        <div class="param-header">
+          <label for="paramPinchRelease">ピンチ解除猶予</label>
+          <span class="param-val" id="valPinchRelease">160 ms</span>
+        </div>
+        <input type="range" id="paramPinchRelease" min="0" max="500" step="10" value="160" />
+      </div>
+
+      <div class="param-row">
+        <div class="param-header">
+          <label for="paramGestureWindow">ジェスチャー集計窓</label>
+          <span class="param-val" id="valGestureWindow">300 ms</span>
+        </div>
+        <input type="range" id="paramGestureWindow" min="100" max="800" step="20" value="300" />
+      </div>
+
+      <div class="param-row">
+        <div class="param-header">
+          <label for="paramGestureConfirm">ジェスチャー確定時間</label>
+          <span class="param-val" id="valGestureConfirm">140 ms</span>
+        </div>
+        <input type="range" id="paramGestureConfirm" min="0" max="500" step="20" value="140" />
+      </div>
+
+      <div class="param-row">
+        <div class="param-header">
+          <label for="paramGestureRatio">多数決の一致率</label>
+          <span class="param-val" id="valGestureRatio">60%</span>
+        </div>
+        <input type="range" id="paramGestureRatio" min="0.40" max="0.95" step="0.05" value="0.60" />
+      </div>
+
+      <div class="param-row">
+        <div class="param-header">
+          <label for="paramScaleDeadzone">拡縮デッドゾーン</label>
+          <span class="param-val" id="valScaleDeadzone">0.08</span>
+        </div>
+        <input type="range" id="paramScaleDeadzone" min="0" max="0.30" step="0.01" value="0.08" />
+      </div>
+
+      <div class="panel-footer">
+        <button type="button" id="resetBufferBtn">初期値に戻す</button>
+        <button type="button" id="copyConfigBtn">JSONコピー</button>
+      </div>
+    </aside>
+  </div>
+
+  <script type="module">
+    import * as THREE from "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js";
+    import {
+      FilesetResolver,
+      HandLandmarker
+    } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/+esm";
+
+    // --- バッファ設定の一元管理（コード直書き時はここだけ変更すればOK） ---
+    const BUFFER_PRESETS = {
+      fast: {
+        medianWindow: 1,
+        handLostMs: 220,
+        pinchReleaseMs: 80,
+        gestureWindowMs: 180,
+        gestureConfirmMs: 60,
+        gestureMatchRatio: 0.55,
+        scaleDeadzone: 0.04
+      },
+      balanced: {
+        medianWindow: 3,
+        handLostMs: 400,
+        pinchReleaseMs: 160,
+        gestureWindowMs: 300,
+        gestureConfirmMs: 140,
+        gestureMatchRatio: 0.60,
+        scaleDeadzone: 0.08
+      },
+      stable: {
+        medianWindow: 5,
+        handLostMs: 650,
+        pinchReleaseMs: 260,
+        gestureWindowMs: 460,
+        gestureConfirmMs: 240,
+        gestureMatchRatio: 0.70,
+        scaleDeadzone: 0.14
+      }
+    };
+
+    const bufferConfig = { ...BUFFER_PRESETS.balanced };
+
+    // --- 可変窓（1/3/5フレーム）中央値リングバッファ（GCゼロ） ---
+    class MedianBuffer {
+      constructor(windowSize = 3, maxCapacity = 5) {
+        this.maxCapacity = maxCapacity;
+        this.windowSize = windowSize;
+        this.buf = new Float32Array(maxCapacity);
+        this.sorted = new Float32Array(maxCapacity);
+        this.count = 0;
+        this.idx = 0;
+      }
+
+      setWindowSize(size) {
+        const clamped = Math.max(1, Math.min(this.maxCapacity, Math.round(size)));
+        if (this.windowSize !== clamped) {
+          this.windowSize = clamped;
+          this.reset();
+        }
+      }
+
+      reset() {
+        this.count = 0;
+        this.idx = 0;
+      }
+
+      push(v) {
+        if (this.windowSize <= 1) return v;
+        this.buf[this.idx] = v;
+        this.idx = (this.idx + 1) % this.windowSize;
+        if (this.count < this.windowSize) this.count++;
+        const n = this.count;
+        if (n < 3) return v;
+
+        for (let i = 0; i < n; i++) {
+          const val = this.buf[i];
+          let j = i - 1;
+          while (j >= 0 && this.sorted[j] > val) {
+            this.sorted[j + 1] = this.sorted[j];
+            j--;
+          }
+          this.sorted[j + 1] = val;
+        }
+        return this.sorted[n >> 1];
+      }
+    }
+
+    // --- 時間窓ジェスチャーバッファ（FPS変動に強い多数決＋継続時間判定・GCゼロ） ---
+    class TimedGestureBuffer {
+      constructor(windowMs = 300, confirmMs = 140, matchRatio = 0.6, capacity = 32) {
+        this.windowMs = windowMs;
+        this.confirmMs = confirmMs;
+        this.matchRatio = matchRatio;
+        this.capacity = capacity;
+        this.times = new Float64Array(capacity);
+        this.labels = new Array(capacity).fill("other");
+        this.count = 0;
+        this.idx = 0;
+      }
+
+      setParams(windowMs, confirmMs, matchRatio) {
+        this.windowMs = windowMs;
+        this.confirmMs = Math.min(confirmMs, windowMs);
+        this.matchRatio = matchRatio;
+      }
+
+      reset() {
+        this.count = 0;
+        this.idx = 0;
+        this.labels.fill("other");
+      }
+
+      push(label, nowMs) {
+        this.times[this.idx] = nowMs;
+        this.labels[this.idx] = label;
+        this.idx = (this.idx + 1) % this.capacity;
+        if (this.count < this.capacity) this.count++;
+      }
+
+      isConfirmed(targetLabel, nowMs) {
+        const cutoff = nowMs - this.windowMs;
+        let total = 0;
+        let matched = 0;
+        let oldestMatchTime = Infinity;
+
+        for (let i = 0; i < this.count; i++) {
+          const t = this.times[i];
+          if (t >= cutoff) {
+            total++;
+            if (this.labels[i] === targetLabel) {
+              matched++;
+              if (t < oldestMatchTime) oldestMatchTime = t;
+            }
+          }
+        }
+        const minMatches = this.confirmMs <= 0 ? 1 : 2;
+        if (total === 0 || matched < minMatches) return false;
+        return (matched / total) >= this.matchRatio && (nowMs - oldestMatchTime) >= this.confirmMs;
+      }
+    }
+
+    // --- MediaPipe 実測FPS・推論時間トラッカー（直近1秒リングバッファ） ---
+    class InferPerfTracker {
+      constructor(windowMs = 1000, capacity = 40) {
+        this.windowMs = windowMs;
+        this.capacity = capacity;
+        this.times = new Float64Array(capacity);
+        this.durations = new Float32Array(capacity);
+        this.count = 0;
+        this.idx = 0;
+      }
+
+      record(nowMs, durationMs) {
+        this.times[this.idx] = nowMs;
+        this.durations[this.idx] = durationMs;
+        this.idx = (this.idx + 1) % this.capacity;
+        if (this.count < this.capacity) this.count++;
+      }
+
+      getStats(nowMs) {
+        const cutoff = nowMs - this.windowMs;
+        let n = 0;
+        let oldest = Infinity;
+        let newest = -Infinity;
+        let sumMs = 0;
+        let maxMs = 0;
+
+        for (let i = 0; i < this.count; i++) {
+          const t = this.times[i];
+          if (t >= cutoff) {
+            const d = this.durations[i];
+            n++;
+            sumMs += d;
+            if (d > maxMs) maxMs = d;
+            if (t < oldest) oldest = t;
+            if (t > newest) newest = t;
+          }
+        }
+
+        const fps = (n >= 2 && newest > oldest) ? ((n - 1) * 1000) / (newest - oldest) : 0;
+        const avgMs = n > 0 ? sumMs / n : 0;
+        return { fps, avgMs, maxMs };
+      }
+    }
+
+    // --- ワンユーロフィルタ (スカラー用) ---
+    class OneEuroFilter {
+      constructor(minCutoff = 1.0, beta = 0.5, dCutoff = 1.0) {
+        this.minCutoff = minCutoff;
+        this.beta = beta;
+        this.dCutoff = dCutoff;
+        this.reset();
+      }
+
+      reset() {
+        this.prevX = null;
+        this.prevDx = 0;
+        this.prevTime = null;
+      }
+
+      alpha(cutoff, dt) {
+        const r = 2 * Math.PI * cutoff * dt;
+        return r / (r + 1);
+      }
+
+      filter(x, timestampSec) {
+        if (this.prevTime === null) {
+          this.prevX = x;
+          this.prevDx = 0;
+          this.prevTime = timestampSec;
+          return x;
+        }
+
+        const dt = timestampSec - this.prevTime;
+        if (dt <= 0) return this.prevX;
+        this.prevTime = timestampSec;
+
+        const dx = (x - this.prevX) / dt;
+        const aD = this.alpha(this.dCutoff, dt);
+        const edx = aD * dx + (1 - aD) * this.prevDx;
+        this.prevDx = edx;
+
+        const cutoff = this.minCutoff + this.beta * Math.abs(edx);
+        const a = this.alpha(cutoff, dt);
+        const filteredX = a * x + (1 - a) * this.prevX;
+        this.prevX = filteredX;
+
+        return filteredX;
+      }
+    }
+
+    // --- クォータニオン用ワンユーロフィルタ ---
+    class OneEuroQuaternionFilter {
+      constructor(minCutoff = 1.1, beta = 0.6, dCutoff = 1.0) {
+        this.fx = new OneEuroFilter(minCutoff, beta, dCutoff);
+        this.fy = new OneEuroFilter(minCutoff, beta, dCutoff);
+        this.fz = new OneEuroFilter(minCutoff, beta, dCutoff);
+        this.fw = new OneEuroFilter(minCutoff, beta, dCutoff);
+        this.prevQ = new THREE.Quaternion();
+        this.initialized = false;
+      }
+
+      reset() {
+        this.fx.reset();
+        this.fy.reset();
+        this.fz.reset();
+        this.fw.reset();
+        this.initialized = false;
+      }
+
+      filter(q, timestampSec, out) {
+        let x = q.x, y = q.y, z = q.z, w = q.w;
+        if (this.initialized && this.prevQ.dot(q) < 0) {
+          x = -x; y = -y; z = -z; w = -w;
+        }
+        out.set(
+          this.fx.filter(x, timestampSec),
+          this.fy.filter(y, timestampSec),
+          this.fz.filter(z, timestampSec),
+          this.fw.filter(w, timestampSec)
+        ).normalize();
+        this.prevQ.copy(out);
+        this.initialized = true;
+        return out;
+      }
+    }
+
+    const video = document.getElementById("video");
+    const threeCanvas = document.getElementById("threeCanvas");
+    const gestureBadge = document.getElementById("gestureBadge");
+    const perfBadge = document.getElementById("perfBadge");
+    const info = document.getElementById("info");
+    const startBtn = document.getElementById("startBtn");
+    const resetBtn = document.getElementById("resetBtn");
+    const filterToggle = document.getElementById("filterToggle");
+    const bufferToggle = document.getElementById("bufferToggle");
+    const invertDepthToggle = document.getElementById("invertDepthToggle");
+    const bufferPanel = document.getElementById("bufferPanel");
+
+    // バッファ調整UI要素
+    const uiParams = {
+      medianWindow: {
+        input: document.getElementById("paramMedianWindow"),
+        val: document.getElementById("valMedianWindow"),
+        fmt: (v) => (v <= 1 ? "OFF (1)" : `${v} f`)
+      },
+      handLostMs: {
+        input: document.getElementById("paramHandLost"),
+        val: document.getElementById("valHandLost"),
+        fmt: (v) => `${v} ms`
+      },
+      pinchReleaseMs: {
+        input: document.getElementById("paramPinchRelease"),
+        val: document.getElementById("valPinchRelease"),
+        fmt: (v) => `${v} ms`
+      },
+      gestureWindowMs: {
+        input: document.getElementById("paramGestureWindow"),
+        val: document.getElementById("valGestureWindow"),
+        fmt: (v) => `${v} ms`
+      },
+      gestureConfirmMs: {
+        input: document.getElementById("paramGestureConfirm"),
+        val: document.getElementById("valGestureConfirm"),
+        fmt: (v) => `${v} ms`
+      },
+      gestureMatchRatio: {
+        input: document.getElementById("paramGestureRatio"),
+        val: document.getElementById("valGestureRatio"),
+        fmt: (v) => `${Math.round(v * 100)}%`
+      },
+      scaleDeadzone: {
+        input: document.getElementById("paramScaleDeadzone"),
+        val: document.getElementById("valScaleDeadzone"),
+        fmt: (v) => v.toFixed(2)
+      }
+    };
+
+    // --- 1. Three.js の軽量セットアップ ---
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x181c24);
+
+    const camera = new THREE.PerspectiveCamera(50, 640 / 480, 0.1, 50);
+    camera.position.set(0, 0.6, 6.5);
+    camera.lookAt(0, -0.3, 0);
+
+    const renderer = new THREE.WebGLRenderer({ canvas: threeCanvas, antialias: false });
+    renderer.setPixelRatio(1);
+    renderer.setSize(640, 480, false);
+
+    scene.add(new THREE.AmbientLight(0xffffff, 0.65));
+    const dirLight = new THREE.DirectionalLight(0xffffff, 1.2);
+    dirLight.position.set(3, 5, 4);
+    scene.add(dirLight);
+
+    const COLOR_IDLE = 0x38bdf8;
+    const COLOR_GRAB = 0xf97316;
+    const COLOR_SCALE = 0x22c55e;
+    const FLOOR_Y = -2.2;
+
+    const cubeGeo = new THREE.BoxGeometry(1.0, 1.0, 1.0);
+    const cubeMaterial = new THREE.MeshLambertMaterial({ color: COLOR_IDLE });
+    const cube = new THREE.Mesh(cubeGeo, cubeMaterial);
+
+    const edges = new THREE.LineSegments(
+      new THREE.EdgesGeometry(cubeGeo),
+      new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.45 })
+    );
+    cube.add(edges);
+    cube.add(new THREE.AxesHelper(0.95));
+    scene.add(cube);
+
+    const cursor = new THREE.Mesh(
+      new THREE.SphereGeometry(0.14, 10, 10),
+      new THREE.MeshBasicMaterial({ color: 0xffffff, wireframe: true })
+    );
+    cursor.visible = false;
+    scene.add(cursor);
+
+    const guideGeo = new THREE.BufferGeometry().setFromPoints([
+      new THREE.Vector3(0, 0, 0),
+      new THREE.Vector3(0, FLOOR_Y, 0)
+    ]);
+    const guideLine = new THREE.Line(
+      guideGeo,
+      new THREE.LineBasicMaterial({ color: 0x94a3b8 })
+    );
+    guideLine.visible = false;
+    scene.add(guideLine);
+
+    const grid = new THREE.GridHelper(10, 10, 0x555555, 0x2a2a2a);
+    grid.position.y = FLOOR_Y;
+    scene.add(grid);
+
+    // --- 2. MediaPipe・バッファ・計測インスタンス ---
+    const INFER_INTERVAL_MS = 100; // 目標10fps
+    const BASE_PALM_SIZE = 0.18;
+    const DEPTH_GAIN = 3.0;
+    const PINCH_START_RATIO = 0.34;
+    const PINCH_END_RATIO = 0.48;
+    const PERF_UI_INTERVAL_MS = 250;
+
+    const medianX = new MedianBuffer(bufferConfig.medianWindow, 5);
+    const medianY = new MedianBuffer(bufferConfig.medianWindow, 5);
+    const medianZ = new MedianBuffer(bufferConfig.medianWindow, 5);
+    const medianPinch = new MedianBuffer(bufferConfig.medianWindow, 5);
+    const gestureBuf = new TimedGestureBuffer(
+      bufferConfig.gestureWindowMs,
+      bufferConfig.gestureConfirmMs,
+      bufferConfig.gestureMatchRatio,
+      32
+    );
+    const inferPerf = new InferPerfTracker(1000, 40);
+
+    const filterX = new OneEuroFilter(1.2, 0.4);
+    const filterY = new OneEuroFilter(1.2, 0.4);
+    const filterZ = new OneEuroFilter(0.9, 0.35);
+    const filterPinch = new OneEuroFilter(1.5, 2.0);
+    const filterQuat = new OneEuroQuaternionFilter(1.1, 0.6);
+
+    function applyBufferConfig() {
+      // 確定時間は集計窓を超えないように自動補正
+      if (bufferConfig.gestureConfirmMs > bufferConfig.gestureWindowMs) {
+        bufferConfig.gestureConfirmMs = bufferConfig.gestureWindowMs;
+      }
+
+      medianX.setWindowSize(bufferConfig.medianWindow);
+      medianY.setWindowSize(bufferConfig.medianWindow);
+      medianZ.setWindowSize(bufferConfig.medianWindow);
+      medianPinch.setWindowSize(bufferConfig.medianWindow);
+      gestureBuf.setParams(
+        bufferConfig.gestureWindowMs,
+        bufferConfig.gestureConfirmMs,
+        bufferConfig.gestureMatchRatio
+      );
+
+      for (const [key, ctrl] of Object.entries(uiParams)) {
+        ctrl.input.value = String(bufferConfig[key]);
+        ctrl.val.textContent = ctrl.fmt(bufferConfig[key]);
+      }
+    }
+
+    for (const [key, ctrl] of Object.entries(uiParams)) {
+      ctrl.input.addEventListener("input", () => {
+        bufferConfig[key] = Number(ctrl.input.value);
+        applyBufferConfig();
+      });
+    }
+
+    document.querySelectorAll("[data-preset]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const preset = BUFFER_PRESETS[btn.dataset.preset];
+        if (!preset) return;
+        Object.assign(bufferConfig, preset);
+        applyBufferConfig();
+      });
+    });
+
+    document.getElementById("resetBufferBtn").addEventListener("click", () => {
+      Object.assign(bufferConfig, BUFFER_PRESETS.balanced);
+      applyBufferConfig();
+    });
+
+    const copyConfigBtn = document.getElementById("copyConfigBtn");
+    copyConfigBtn.addEventListener("click", async () => {
+      const json = JSON.stringify(bufferConfig, null, 2);
+      try {
+        await navigator.clipboard.writeText(json);
+        copyConfigBtn.textContent = "コピー完了";
+        setTimeout(() => (copyConfigBtn.textContent = "JSONコピー"), 1200);
+      } catch {
+        prompt("現在のバッファ設定JSON:", json);
+      }
+    });
+
+    applyBufferConfig();
+
+    let handLandmarker = null;
+    let lastInferTime = 0;
+    let lastFrameTime = 0;
+    let lastPerfUiTime = 0;
+    let renderFrameCount = 0;
+
+    let activeAction = "idle";
+    let hasDetectedHand = false;
+    let handLostStartTime = null;
+    let pinchReleaseStartTime = null;
+    let scaleStartY = 0;
+    let scaleStartVal = 1.0;
+
+    const handPos = new THREE.Vector3(0, 0, 0);
+    const targetPos = new THREE.Vector3(0, 0, 0);
+    const targetQuat = new THREE.Quaternion();
+    let currentScale = 1.0;
+    let targetScale = 1.0;
+
+    const tmpP0 = new THREE.Vector3();
+    const tmpP5 = new THREE.Vector3();
+    const tmpP17 = new THREE.Vector3();
+    const vX = new THREE.Vector3();
+    const vY = new THREE.Vector3();
+    const vZ = new THREE.Vector3();
+    const vSide = new THREE.Vector3();
+    const rotMatrix = new THREE.Matrix4();
+    const rawQuat = new THREE.Quaternion();
+    const filteredQuat = new THREE.Quaternion();
+    const grabStartHandQuatInv = new THREE.Quaternion();
+    const grabStartCubeQuat = new THREE.Quaternion();
+    const deltaQuat = new THREE.Quaternion();
+    const tmpEuler = new THREE.Euler(0, 0, 0, "YXZ");
+
+    function dist3D(a, b) {
+      return Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
+    }
+
+    function fingerRatio(hand3D, pipIdx, tipIdx) {
+      const w = hand3D[0];
+      return dist3D(w, hand3D[tipIdx]) / Math.max(dist3D(w, hand3D[pipIdx]), 1e-4);
+    }
+
+    function detectHandPose(hand3D, pinchRatio) {
+      const rIndex = fingerRatio(hand3D, 6, 8);
+      const rMiddle = fingerRatio(hand3D, 10, 12);
+      const rRing = fingerRatio(hand3D, 14, 16);
+      const rPinky = fingerRatio(hand3D, 18, 20);
+
+      const indexExt = rIndex > 1.14;
+      const middleExt = rMiddle > 1.14;
+      const ringExt = rRing > 1.14;
+      const pinkyExt = rPinky > 1.14;
+
+      const ringCurled = rRing < 1.06;
+      const pinkyCurled = rPinky < 1.06;
+
+      const isOpenPalm = indexExt && middleExt && ringExt && pinkyExt && pinchRatio > PINCH_END_RATIO;
+      const isPeace = indexExt && middleExt && ringCurled && pinkyCurled && pinchRatio > PINCH_END_RATIO;
+
+      return { isOpenPalm, isPeace };
+    }
+
+    function setActionUI(action, label) {
+      if (action === "grab") {
+        cubeMaterial.color.setHex(COLOR_GRAB);
+        gestureBadge.style.background = "rgba(249, 115, 22, 0.28)";
+        gestureBadge.style.borderColor = "#f97316";
+        gestureBadge.style.color = "#ffedd5";
+      } else if (action === "scale") {
+        cubeMaterial.color.setHex(COLOR_SCALE);
+        gestureBadge.style.background = "rgba(34, 197, 94, 0.28)";
+        gestureBadge.style.borderColor = "#22c55e";
+        gestureBadge.style.color = "#dcfce7";
+      } else if (action === "hold") {
+        gestureBadge.style.background = "rgba(234, 179, 8, 0.28)";
+        gestureBadge.style.borderColor = "#eab308";
+        gestureBadge.style.color = "#fef9c3";
+      } else {
+        cubeMaterial.color.setHex(COLOR_IDLE);
+        gestureBadge.style.background = "rgba(56, 189, 248, 0.25)";
+        gestureBadge.style.borderColor = "#38bdf8";
+        gestureBadge.style.color = "#e0f2fe";
+      }
+      gestureBadge.textContent = label;
+    }
+
+    function updatePerfUI(now) {
+      if (lastPerfUiTime === 0) {
+        lastPerfUiTime = now;
+        renderFrameCount = 0;
+        return;
+      }
+      const elapsed = now - lastPerfUiTime;
+      if (elapsed < PERF_UI_INTERVAL_MS) return;
+
+      const renderFps = (renderFrameCount * 1000) / elapsed;
+      renderFrameCount = 0;
+      lastPerfUiTime = now;
+
+      const stats = inferPerf.getStats(now);
+      const mpFpsText = stats.fps > 0 ? stats.fps.toFixed(1) : "--";
+      const avgMsText = stats.avgMs > 0 ? stats.avgMs.toFixed(1) : "--";
+      const maxMsText = stats.maxMs > 0 ? Math.round(stats.maxMs) : "--";
+
+      if (stats.avgMs > 95) {
+        perfBadge.style.borderColor = "#ef4444";
+      } else if (stats.avgMs > 70) {
+        perfBadge.style.borderColor = "#eab308";
+      } else {
+        perfBadge.style.borderColor = "#475569";
+      }
+
+      perfBadge.innerHTML =
+        `MP: <b>${mpFpsText}</b> fps | 推論: <b>${avgMsText}</b> ms (max ${maxMsText})<br />` +
+        `3D: ${Math.round(renderFps)} fps`;
+    }
+
+    function computePalmQuaternion(worldHand, outQuat) {
+      const w = worldHand[0];
+      const i = worldHand[5];
+      const p = worldHand[17];
+
+      tmpP0.set(-w.x, -w.y, -w.z);
+      tmpP5.set(-i.x, -i.y, -i.z);
+      tmpP17.set(-p.x, -p.y, -p.z);
+
+      vY.addVectors(tmpP5, tmpP17).multiplyScalar(0.5).sub(tmpP0);
+      if (vY.lengthSq() < 1e-6) return false;
+      vY.normalize();
+
+      vSide.subVectors(tmpP17, tmpP5);
+      vZ.crossVectors(vSide, vY);
+      if (vZ.lengthSq() < 1e-6) return false;
+      vZ.normalize();
+
+      vX.crossVectors(vY, vZ).normalize();
+
+      rotMatrix.makeBasis(vX, vY, vZ);
+      outQuat.setFromRotationMatrix(rotMatrix);
+      return true;
+    }
+
+    function resetFilters() {
+      filterX.reset();
+      filterY.reset();
+      filterZ.reset();
+      filterPinch.reset();
+      filterQuat.reset();
+    }
+
+    function resetBuffers() {
+      medianX.reset();
+      medianY.reset();
+      medianZ.reset();
+      medianPinch.reset();
+      gestureBuf.reset();
+      handLostStartTime = null;
+      pinchReleaseStartTime = null;
+    }
+
+    function resetAction() {
+      activeAction = "idle";
+      pinchReleaseStartTime = null;
+      gestureBuf.reset();
+      setActionUI("idle", "パー / 待機中");
+    }
+
+    filterToggle.addEventListener("change", resetFilters);
+    bufferToggle.addEventListener("change", () => {
+      resetBuffers();
+      bufferPanel.classList.toggle("disabled", !bufferToggle.checked);
+    });
+    invertDepthToggle.addEventListener("change", () => {
+      medianZ.reset();
+      filterZ.reset();
+    });
+
+    resetBtn.addEventListener("click", () => {
+      targetPos.set(0, 0, 0);
+      targetQuat.identity();
+      targetScale = 1.0;
+      resetBuffers();
+      resetAction();
+    });
+
+    async function initMediaPipe() {
+      info.textContent = "モデル読み込み中...";
+      const vision = await FilesetResolver.forVisionTasks(
+        "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm"
+      );
+      handLandmarker = await HandLandmarker.createFromOptions(vision, {
+        baseOptions: {
+          modelAssetPath:
+            "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task",
+          delegate: "GPU"
+        },
+        runningMode: "VIDEO",
+        numHands: 1
+      });
+    }
+
+    async function startCamera() {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          width: { ideal: 320 },
+          height: { ideal: 240 },
+          frameRate: { ideal: 15, max: 30 }
+        },
+        audio: false
+      });
+      video.srcObject = stream;
+      await new Promise((resolve) => (video.onloadeddata = resolve));
+    }
+
+    // --- 3. メインループ ---
+    function animate(now) {
+      const dtSec = lastFrameTime > 0 ? Math.min((now - lastFrameTime) / 1000, 0.1) : 1 / 60;
+      lastFrameTime = now;
+      renderFrameCount++;
+
+      if (handLandmarker && now - lastInferTime >= INFER_INTERVAL_MS && video.readyState >= 2) {
+        lastInferTime = now;
+
+        const inferStart = performance.now();
+        const result = handLandmarker.detectForVideo(video, now);
+        const inferDurationMs = performance.now() - inferStart;
+        inferPerf.record(now, inferDurationMs);
+
+        const useFilter = filterToggle.checked;
+        const useBuffer = bufferToggle.checked;
+
+        if (result.landmarks && result.landmarks.length > 0) {
+          hasDetectedHand = true;
+          handLostStartTime = null;
+
+          const hand = result.landmarks[0];
+          const worldHand = result.worldLandmarks && result.worldLandmarks.length > 0
+            ? result.worldLandmarks[0]
+            : null;
+
+          const wrist = hand[0];
+          const thumbTip = hand[4];
+          const indexTip = hand[8];
+          const midMcp = hand[9];
+
+          const aspect = 320 / 240;
+          const palmSize = Math.hypot((wrist.x - midMcp.x) * aspect, wrist.y - midMcp.y);
+          const depthRatio = BASE_PALM_SIZE / Math.max(palmSize, 0.05);
+          const depthSign = invertDepthToggle.checked ? 1 : -1;
+          const rawZ = THREE.MathUtils.clamp(Math.log2(depthRatio) * DEPTH_GAIN * depthSign, -3.5, 2.5);
+
+          const tSec = now / 1000;
+          const mz = useBuffer ? medianZ.push(rawZ) : rawZ;
+          const fz = useFilter ? filterZ.filter(mz, tSec) : mz;
+
+          const perspScale = (camera.position.z - fz) / camera.position.z;
+          const rawX = (0.5 - (thumbTip.x + indexTip.x) * 0.5) * 6.0 * perspScale;
+          const rawY = (0.5 - (thumbTip.y + indexTip.y) * 0.5) * 4.0 * perspScale;
+
+          const rawPinchDist = Math.hypot((thumbTip.x - indexTip.x) * aspect, thumbTip.y - indexTip.y);
+          const rawPinchRatio = rawPinchDist / Math.max(palmSize, 0.05);
+
+          const mx = useBuffer ? medianX.push(rawX) : rawX;
+          const my = useBuffer ? medianY.push(rawY) : rawY;
+          const mp = useBuffer ? medianPinch.push(rawPinchRatio) : rawPinchRatio;
+
+          const fx = useFilter ? filterX.filter(mx, tSec) : mx;
+          const fy = useFilter ? filterY.filter(my, tSec) : my;
+          const pinchRatio = useFilter ? filterPinch.filter(mp, tSec) : mp;
+
+          let hasOrientation = false;
+          if (worldHand && computePalmQuaternion(worldHand, rawQuat)) {
+            if (useFilter) filterQuat.filter(rawQuat, tSec, filteredQuat);
+            else filteredQuat.copy(rawQuat);
+            hasOrientation = true;
+          }
+
+          handPos.set(fx, fy, fz);
+          cursor.visible = true;
+          guideLine.visible = true;
+
+          const pose = detectHandPose(worldHand || hand, pinchRatio);
+          const rawGesture = pose.isPeace ? "peace" : (pose.isOpenPalm ? "open" : "other");
+          gestureBuf.push(rawGesture, now);
+
+          const peaceConfirmed = useBuffer ? gestureBuf.isConfirmed("peace", now) : pose.isPeace;
+          const openConfirmed = useBuffer ? gestureBuf.isConfirmed("open", now) : pose.isOpenPalm;
+
+          if (activeAction === "grab") {
+            const wantsRelease = pinchRatio > PINCH_END_RATIO || openConfirmed;
+            if (wantsRelease) {
+              if (pinchReleaseStartTime === null) pinchReleaseStartTime = now;
+              if (!useBuffer || (now - pinchReleaseStartTime) >= bufferConfig.pinchReleaseMs) {
+                resetAction();
+              }
+            } else {
+              pinchReleaseStartTime = null;
+              setActionUI("grab", "ピンチ：移動＋回転");
+            }
+          } else if (activeAction === "scale") {
+            if (openConfirmed || !peaceConfirmed) {
+              resetAction();
+            } else {
+              setActionUI("scale", "ピース：上下で拡大縮小");
+            }
+          } else {
+            const grabRadius = Math.max(1.0, 1.3 * currentScale);
+            const distToCube = handPos.distanceTo(cube.position);
+
+            if (pinchRatio < PINCH_START_RATIO && distToCube < grabRadius) {
+              activeAction = "grab";
+              pinchReleaseStartTime = null;
+              if (hasOrientation) {
+                grabStartHandQuatInv.copy(filteredQuat).invert();
+                grabStartCubeQuat.copy(cube.quaternion);
+              }
+              setActionUI("grab", "ピンチ：移動＋回転");
+            } else if (peaceConfirmed) {
+              activeAction = "scale";
+              scaleStartY = fy;
+              scaleStartVal = currentScale;
+              setActionUI("scale", "ピース：上下で拡大縮小");
+            } else {
+              setActionUI("idle", openConfirmed ? "パー：待機中" : "待機中");
+            }
+          }
+
+          if (activeAction === "grab") {
+            targetPos.copy(handPos);
+            if (hasOrientation) {
+              deltaQuat.copy(filteredQuat).multiply(grabStartHandQuatInv);
+              targetQuat.copy(deltaQuat).multiply(grabStartCubeQuat);
+            }
+            tmpEuler.setFromQuaternion(targetQuat, "YXZ");
+            const p = THREE.MathUtils.radToDeg(tmpEuler.x).toFixed(0);
+            const y = THREE.MathUtils.radToDeg(tmpEuler.y).toFixed(0);
+            const r = THREE.MathUtils.radToDeg(tmpEuler.z).toFixed(0);
+            info.textContent = `移動＋回転 | pos(${targetPos.x.toFixed(1)}, ${targetPos.y.toFixed(1)}, ${targetPos.z.toFixed(1)}) | rot(P:${p}° Y:${y}° R:${r}°)`;
+          } else if (activeAction === "scale") {
+            const rawDy = fy - scaleStartY;
+            const dz = useBuffer ? bufferConfig.scaleDeadzone : 0;
+            const dy = Math.abs(rawDy) < dz ? 0 : rawDy - Math.sign(rawDy) * dz;
+            targetScale = THREE.MathUtils.clamp(scaleStartVal * Math.pow(1.65, dy), 0.35, 3.0);
+            info.textContent = `拡大縮小（上下移動） | 倍率:${targetScale.toFixed(2)}x | 高さ差分:${dy.toFixed(2)}`;
+          } else {
+            info.textContent = `待機中 | 手サイズ:${palmSize.toFixed(3)} z:${fz.toFixed(2)} | ピンチ比:${pinchRatio.toFixed(2)}`;
+          }
+        } else if (hasDetectedHand) {
+          if (handLostStartTime === null) handLostStartTime = now;
+          const lostElapsed = now - handLostStartTime;
+
+          if (useBuffer && lostElapsed <= bufferConfig.handLostMs) {
+            const remainMs = Math.max(0, Math.round(bufferConfig.handLostMs - lostElapsed));
+            setActionUI("hold", `ロスト猶予中 (残り ${remainMs}ms)`);
+            info.textContent = `手を見失いましたが状態を保持中（経過 ${Math.round(lostElapsed)}ms / ${bufferConfig.handLostMs}ms）`;
+          } else {
+            hasDetectedHand = false;
+            cursor.visible = false;
+            guideLine.visible = false;
+            resetFilters();
+            resetBuffers();
+            resetAction();
+            gestureBadge.textContent = "手未検出";
+            info.textContent = "手が検出されていません";
+          }
+        } else {
+          gestureBadge.textContent = "手未検出";
+          info.textContent = "手が検出されていません";
+        }
+      }
+
+      const cursorAlpha = 1 - Math.exp(-36 * dtSec);
+      const cubeAlpha = 1 - Math.exp(-26 * dtSec);
+      const scaleAlpha = 1 - Math.exp(-21 * dtSec);
+
+      cursor.position.lerp(handPos, cursorAlpha);
+      const posAttr = guideLine.geometry.attributes.position;
+      posAttr.setXYZ(0, cursor.position.x, cursor.position.y, cursor.position.z);
+      posAttr.setXYZ(1, cursor.position.x, FLOOR_Y, cursor.position.z);
+      posAttr.needsUpdate = true;
+
+      cube.position.lerp(targetPos, cubeAlpha);
+      cube.quaternion.slerp(targetQuat, cubeAlpha);
+      currentScale = THREE.MathUtils.lerp(currentScale, targetScale, scaleAlpha);
+      cube.scale.setScalar(currentScale);
+
+      renderer.render(scene, camera);
+      updatePerfUI(now);
+      requestAnimationFrame(animate);
+    }
+
+    renderer.render(scene, camera);
+
+    startBtn.addEventListener("click", async () => {
+      startBtn.disabled = true;
+      try {
+        await initMediaPipe();
+        await startCamera();
+        setActionUI("idle", "パー / 待機中");
+        info.textContent = "トラッキング中（パー=待機 / ピンチ=移動＋回転 / ピース=拡縮）";
+        requestAnimationFrame(animate);
+      } catch (err) {
+        info.textContent = `エラー: ${err.message}`;
+        startBtn.disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>
