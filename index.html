@@ -193,7 +193,7 @@
 
     const ACTIVE_INFER_INTERVAL_MS = 100;   // 手検出中: 最大10fps
     const IDLE_INFER_INTERVAL_MS = 280;     // 手未検出アイドル時: 約3.5fpsへ間引き
-    const MIN_COOLDOWN_MS = 45;             // 推論完了後に必ず確保するCPU休止時間
+    const MIN_COOLDOWN_MS = 60;             // 推論完了後に必ず確保するCPU休止時間
     const UI_UPDATE_INTERVAL_MS = 250;      // DOM書き換えの集約間隔
 
     // --- バッファ設定の一元管理 ---
