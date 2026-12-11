@@ -2,16 +2,17 @@
 <html lang="ja">
 <head>
   <meta charset="UTF-8" />
-  <title>3Dハンドトラッキング脱出プロトタイプ (Worker分離 + 軽量カスタム物理)</title>
+  <title>3Dハンドトラッキング脱出プロトタイプ (快適化アップデート版)</title>
   <style>
     body { font-family: sans-serif; margin: 16px; background: #14171f; color: #eee; }
-    .controls { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin-bottom: 8px; }
+    .controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 8px; }
     .controls select, .controls button {
       background: #232730; color: #f1f5f9;
       border: 1px solid #475569; border-radius: 4px; padding: 4px 10px; cursor: pointer;
     }
     .controls button:hover { background: #334155; }
     .controls button:disabled { opacity: 0.5; cursor: default; }
+    #calibBtn { border-color: #38bdf8; color: #bae6fd; }
     .legend { font-size: 13px; color: #cbd5e1; margin-bottom: 10px; }
     .workspace { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start; }
     .stage { width: 640px; }
@@ -40,6 +41,28 @@
       background: rgba(15, 23, 42, 0.78);
       border: 1px solid #475569; color: #e2e8f0;
       text-align: right; pointer-events: none;
+    }
+    #calibBanner {
+      position: absolute; left: 50%; top: 50%;
+      transform: translate(-50%, -50%);
+      width: 340px; padding: 14px 16px;
+      border-radius: 10px; text-align: center;
+      background: rgba(15, 23, 42, 0.90);
+      border: 1px solid #38bdf8; color: #f8fafc;
+      display: none; pointer-events: none;
+      box-sizing: border-box;
+    }
+    #calibBanner.visible { display: block; }
+    #calibBanner .calib-title { font-size: 15px; font-weight: bold; color: #38bdf8; margin-bottom: 6px; }
+    #calibBanner .calib-desc { font-size: 12px; color: #cbd5e1; margin-bottom: 10px; line-height: 1.45; }
+    .calib-bar-bg {
+      width: 100%; height: 8px; border-radius: 4px;
+      background: #1e293b; overflow: hidden;
+    }
+    #calibBarFill {
+      width: 0%; height: 100%;
+      background: linear-gradient(90deg, #38bdf8, #4ade80);
+      transition: width 0.08s linear;
     }
     #clearOverlay {
       position: absolute; inset: 0;
@@ -92,19 +115,21 @@
 <body>
   <div class="controls">
     <button id="startBtn">カメラ開始</button>
+    <button id="calibBtn" disabled>姿勢キャリブ (1秒)</button>
     <button id="resetGameBtn">部屋をリセット</button>
     <label>
-      推論Worker:
+      Worker:
       <select id="delegateSelect">
         <option value="GPU" selected>GPU</option>
         <option value="CPU">CPU (GPU競合回避)</option>
       </select>
     </label>
+    <label><input type="checkbox" id="sfxToggle" checked /> 効果音</label>
     <label><input type="checkbox" id="invertDepthToggle" checked /> 奥行き反転</label>
     <label><input type="checkbox" id="previewToggle" checked /> カメラ小窓</label>
   </div>
   <div class="legend">
-    2択ジェスチャー: <b>パー（開く）</b>＝移動・解放 ／ <b>ピンチまたはグー（掴む）</b>＝念動力で引き寄せ・運搬
+    2択ジェスチャー: <b>パー（開く）</b>＝移動・そっと置き ／ <b>ピンチまたはグー（掴む）</b>＝ロックオン対象を念動力で運搬
   </div>
 
   <div class="workspace">
@@ -114,6 +139,11 @@
         <div id="gestureBadge">待機中</div>
         <div id="missionBadge">STEP 1: 鉄の重りを赤いスイッチに載せろ</div>
         <div id="perfBadge">MP: -- fps [--] | 推論: -- ms<br />3D: -- fps | 物理: -- ms</div>
+        <div id="calibBanner">
+          <div class="calib-title">楽な姿勢キャリブレーション (1秒)</div>
+          <div class="calib-desc" id="calibDesc">肘を机に置いた楽な姿勢で、手のひらをカメラへ1秒かざしてください</div>
+          <div class="calib-bar-bg"><div id="calibBarFill"></div></div>
+        </div>
         <div id="clearOverlay">
           <h2>ESCAPE CLEAR!</h2>
           <p id="clearTimeText">脱出成功！</p>
@@ -127,9 +157,9 @@
     <aside class="side-panel">
       <h3>脱出の手順</h3>
       <div class="guide-box">
-        1. 左手前の机にある<b>鉄の重り</b>を掴み、右床の<b>赤いスイッチ</b>へ載せます。<br />
+        1. 左手前の机にある<b>鉄の重り</b>に照準（青い予告線）を合わせて掴み、右床の<b>赤いスイッチ</b>へそっと置きます。<br />
         2. 左奥のバリアが消えたら<b>黄金の鍵</b>を掴みます。<br />
-        3. 手を奥へ押し込み、奥の壁の<b>鍵穴</b>に鍵を差し込むと扉が開きます。
+        3. 手を奥へ押し込み、奥の壁の<b>鍵穴</b>に差し込むと扉が開きます。
       </div>
 
       <h3>操作・物理パラメータ調整</h3>
@@ -143,18 +173,18 @@
 
       <div class="param-row">
         <div class="param-header">
-          <label for="paramReleaseMs">解放猶予（誤落下防止）</label>
-          <span class="param-val" id="valReleaseMs">160 ms</span>
+          <label for="paramReleaseMs">解放猶予（そっと置き準備）</label>
+          <span class="param-val" id="valReleaseMs">140 ms</span>
         </div>
-        <input type="range" id="paramReleaseMs" min="0" max="400" step="20" value="160" />
+        <input type="range" id="paramReleaseMs" min="40" max="360" step="20" value="140" />
       </div>
 
       <div class="param-row">
         <div class="param-header">
-          <label for="paramGrabRadius">掴み吸着半径</label>
-          <span class="param-val" id="valGrabRadius">1.25</span>
+          <label for="paramLockAssist">視線ロックオン範囲</label>
+          <span class="param-val" id="valLockAssist">0.28</span>
         </div>
-        <input type="range" id="paramGrabRadius" min="0.7" max="2.0" step="0.05" value="1.25" />
+        <input type="range" id="paramLockAssist" min="0.12" max="0.45" step="0.01" value="0.28" />
       </div>
 
       <div class="param-row">
@@ -296,6 +326,85 @@
       '};'
     ].join("\n");
 
+    // --- 快適化①: Web Audio API プロシージャル効果音（外部ファイル・メモリ消費ゼロ） ---
+    class SoundEngine {
+      constructor() {
+        this.ctx = null;
+        this.enabled = true;
+      }
+
+      unlock() {
+        if (!this.ctx) {
+          const AudioCtx = window.AudioContext || window.webkitAudioContext;
+          if (AudioCtx) this.ctx = new AudioCtx();
+        }
+        if (this.ctx && this.ctx.state === "suspended") {
+          this.ctx.resume().catch(() => {});
+        }
+      }
+
+      playTone(freqStart, freqEnd, duration, type = "sine", gainPeak = 0.08, delay = 0) {
+        if (!this.enabled || !this.ctx || this.ctx.state !== "running") return;
+        const t0 = this.ctx.currentTime + delay;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = type;
+        osc.frequency.setValueAtTime(freqStart, t0);
+        if (freqEnd !== freqStart) {
+          osc.frequency.exponentialRampToValueAtTime(Math.max(20, freqEnd), t0 + duration);
+        }
+        gain.gain.setValueAtTime(0.0001, t0);
+        gain.gain.linearRampToValueAtTime(gainPeak, t0 + 0.012);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t0 + duration);
+        osc.connect(gain);
+        gain.connect(this.ctx.destination);
+        osc.start(t0);
+        osc.stop(t0 + duration + 0.02);
+      }
+
+      playHover() {
+        this.playTone(760, 920, 0.045, "triangle", 0.035);
+      }
+
+      playGrab() {
+        this.playTone(260, 440, 0.09, "sine", 0.08);
+        this.playTone(520, 660, 0.08, "triangle", 0.035, 0.025);
+      }
+
+      playRelease() {
+        this.playTone(360, 220, 0.075, "sine", 0.055);
+      }
+
+      playThud(impactSpeed, mass) {
+        const vol = THREE.MathUtils.clamp((impactSpeed - 1.5) * 0.022, 0.015, 0.11);
+        const baseFreq = mass > 1.5 ? 115 : 195;
+        this.playTone(baseFreq, 42, 0.11, "triangle", vol);
+      }
+
+      playSwitch(activated) {
+        if (activated) {
+          this.playTone(330, 330, 0.07, "square", 0.04);
+          this.playTone(523.25, 659.25, 0.16, "sine", 0.08, 0.05);
+        } else {
+          this.playTone(310, 190, 0.12, "triangle", 0.05);
+        }
+      }
+
+      playCalibDone() {
+        this.playTone(587.33, 587.33, 0.08, "sine", 0.07, 0);
+        this.playTone(880, 880, 0.14, "sine", 0.08, 0.09);
+      }
+
+      playClear() {
+        this.playTone(523.25, 523.25, 0.14, "sine", 0.08, 0.0);
+        this.playTone(659.25, 659.25, 0.14, "sine", 0.08, 0.10);
+        this.playTone(783.99, 783.99, 0.16, "sine", 0.08, 0.20);
+        this.playTone(1046.5, 1046.5, 0.34, "triangle", 0.09, 0.30);
+      }
+    }
+
+    const sfx = new SoundEngine();
+
     // --- フィルタ・バッファユーティリティ（GCゼロ） ---
     class Median3Buffer {
       constructor() {
@@ -381,10 +490,24 @@
     // --- 設定パラメータ ---
     const config = {
       handLostMs: 450,
-      releaseMs: 160,
-      grabRadius: 1.25,
+      releaseMs: 140,
+      lockAssistNdc: 0.28,
       springStiffness: 75,
       depthGain: 3.3
+    };
+
+    // --- 快適化②: 1秒「楽な姿勢」キャリブレーション状態 ---
+    const calib = {
+      active: false,
+      startTime: 0,
+      durationMs: 1000,
+      samples: 0,
+      sumX: 0,
+      sumY: 0,
+      sumPalm: 0,
+      centerX: 0.5,
+      centerY: 0.52,
+      basePalmSize: 0.17
     };
 
     const video = document.getElementById("video");
@@ -392,13 +515,18 @@
     const gestureBadge = document.getElementById("gestureBadge");
     const missionBadge = document.getElementById("missionBadge");
     const perfBadge = document.getElementById("perfBadge");
+    const calibBanner = document.getElementById("calibBanner");
+    const calibDesc = document.getElementById("calibDesc");
+    const calibBarFill = document.getElementById("calibBarFill");
     const clearOverlay = document.getElementById("clearOverlay");
     const clearTimeText = document.getElementById("clearTimeText");
     const info = document.getElementById("info");
     const startBtn = document.getElementById("startBtn");
+    const calibBtn = document.getElementById("calibBtn");
     const resetGameBtn = document.getElementById("resetGameBtn");
     const replayBtn = document.getElementById("replayBtn");
     const delegateSelect = document.getElementById("delegateSelect");
+    const sfxToggle = document.getElementById("sfxToggle");
     const invertDepthToggle = document.getElementById("invertDepthToggle");
     const previewToggle = document.getElementById("previewToggle");
 
@@ -412,7 +540,7 @@
     }
     bindSlider("paramHandLost", "valHandLost", "handLostMs", (v) => `${v} ms`);
     bindSlider("paramReleaseMs", "valReleaseMs", "releaseMs", (v) => `${v} ms`);
-    bindSlider("paramGrabRadius", "valGrabRadius", "grabRadius", (v) => v.toFixed(2));
+    bindSlider("paramLockAssist", "valLockAssist", "lockAssistNdc", (v) => v.toFixed(2));
     bindSlider("paramSpring", "valSpring", "springStiffness", (v) => `${v}`);
     bindSlider("paramDepthGain", "valDepthGain", "depthGain", (v) => v.toFixed(1));
 
@@ -424,6 +552,7 @@
     const camera = new THREE.PerspectiveCamera(52, RENDER_WIDTH / RENDER_HEIGHT, 0.1, 40);
     camera.position.set(0, 1.35, 6.2);
     camera.lookAt(0, -0.25, -1.2);
+    camera.updateMatrixWorld();
 
     const renderer = new THREE.WebGLRenderer({
       canvas: threeCanvas,
@@ -441,7 +570,6 @@
     backAccent.position.set(0, 1.2, -2.8);
     scene.add(backAccent);
 
-    // 部屋の内壁と床（X: -3.2..3.2, Y: -2.0..2.5, Z: -4.0..2.3）
     const ROOM = { minX: -3.2, maxX: 3.2, floorY: -2.0, ceilY: 2.5, backZ: -4.0, frontZ: 2.3 };
 
     const floorMesh = new THREE.Mesh(
@@ -471,7 +599,6 @@
     rightWall.position.set(ROOM.maxX, 0.25, -0.8);
     scene.add(rightWall);
 
-    // 静的AABBコライダー一覧（机・台座など）
     const staticColliders = [];
     function addStaticBox(x, y, z, w, h, d, colorHex) {
       const mesh = new THREE.Mesh(
@@ -499,7 +626,7 @@
     // 左奥の鍵台座（天板 Y = -0.85）
     addStaticBox(-1.45, -1.425, -2.25, 1.5, 1.15, 1.4, 0x334155);
 
-    // --- ギミック1: 床右側の圧力スイッチ ---
+    // --- ギミック1: 圧力スイッチ ---
     const SWITCH_POS = new THREE.Vector3(1.25, ROOM.floorY + 0.05, 0.45);
     const switchBase = new THREE.Mesh(
       new THREE.CylinderGeometry(0.72, 0.8, 0.08, 16),
@@ -516,37 +643,32 @@
     switchPlate.position.set(SWITCH_POS.x, ROOM.floorY + 0.1, SWITCH_POS.z);
     scene.add(switchPlate);
 
-    // --- ギミック1の報酬: 左奥の鍵＆エネルギーバリア ---
+    // --- ギミック1の報酬: エネルギーバリア ---
     const barrierMesh = new THREE.Mesh(
       new THREE.BoxGeometry(1.15, 1.1, 1.15),
-      new THREE.MeshBasicMaterial({
-        color: 0x38bdf8, transparent: true, opacity: 0.25, wireframe: false
-      })
+      new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.25 })
     );
-    const barrierWire = new THREE.LineSegments(
+    barrierMesh.add(new THREE.LineSegments(
       new THREE.EdgesGeometry(barrierMesh.geometry),
       new THREE.LineBasicMaterial({ color: 0x7dd3fc })
-    );
-    barrierMesh.add(barrierWire);
+    ));
     barrierMesh.position.set(-1.45, -0.3, -2.25);
     scene.add(barrierMesh);
 
-    // --- ギミック2: 奥の壁の脱出扉と鍵穴 ---
+    // --- ギミック2: 脱出扉と鍵穴 ---
     const DOOR_CLOSED_X = 1.15;
     const DOOR_OPEN_X = 2.65;
     const doorMesh = new THREE.Mesh(
       new THREE.BoxGeometry(1.8, 2.9, 0.16),
       new THREE.MeshLambertMaterial({ color: 0x3b4252 })
     );
-    const doorFrame = new THREE.LineSegments(
+    doorMesh.add(new THREE.LineSegments(
       new THREE.EdgesGeometry(doorMesh.geometry),
       new THREE.LineBasicMaterial({ color: 0x94a3b8 })
-    );
-    doorMesh.add(doorFrame);
+    ));
     doorMesh.position.set(DOOR_CLOSED_X, -0.55, ROOM.backZ + 0.09);
     scene.add(doorMesh);
 
-    // 鍵穴パネル（扉の左横）
     const KEYHOLE_POS = new THREE.Vector3(-0.05, -0.35, ROOM.backZ + 0.14);
     const keyholeBase = new THREE.Mesh(
       new THREE.BoxGeometry(0.46, 0.56, 0.12),
@@ -576,7 +698,6 @@
       return s;
     }
 
-    // 鉄の重りメッシュ
     const weightMat = new THREE.MeshLambertMaterial({ color: 0x94a3b8 });
     const weightMesh = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.62, 0.62), weightMat);
     weightMesh.add(new THREE.LineSegments(
@@ -585,7 +706,6 @@
     ));
     scene.add(weightMesh);
 
-    // 黄金の鍵メッシュ（持ち手リング＋軸＋歯）
     const keyGroup = new THREE.Group();
     const keyMat = new THREE.MeshLambertMaterial({ color: 0xfacc15 });
     const keyBow = new THREE.Mesh(new THREE.TorusGeometry(0.16, 0.045, 8, 16), keyMat);
@@ -609,7 +729,8 @@
         half: new THREE.Vector3(0.31, 0.31, 0.31),
         mass: 2.4,
         damping: 8.5,
-        locked: false
+        locked: false,
+        lastThudTime: 0
       },
       {
         id: "key",
@@ -622,20 +743,30 @@
         half: new THREE.Vector3(0.22, 0.22, 0.34),
         mass: 1.0,
         damping: 10.5,
-        locked: true
+        locked: true,
+        lastThudTime: 0
       }
     ];
 
-    // --- 3. ハンドカーソル・念動力ビーム ---
+    // --- 3. ハンドカーソル・ロックオンリング・予告線／念動力ビーム ---
     const cursorMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8, wireframe: true });
-    const cursorMesh = new THREE.Mesh(new THREE.SphereGeometry(0.15, 10, 10), cursorMat);
+    const cursorMesh = new THREE.Mesh(new THREE.SphereGeometry(0.14, 10, 10), cursorMat);
     cursorMesh.visible = false;
     scene.add(cursorMesh);
+
+    const lockRingMesh = new THREE.Mesh(
+      new THREE.TorusGeometry(0.46, 0.025, 6, 20),
+      new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.85 })
+    );
+    lockRingMesh.visible = false;
+    scene.add(lockRingMesh);
 
     const tetherGeo = new THREE.BufferGeometry().setFromPoints([
       new THREE.Vector3(), new THREE.Vector3()
     ]);
-    const tetherMat = new THREE.LineBasicMaterial({ color: 0xf97316 });
+    const tetherMat = new THREE.LineBasicMaterial({
+      color: 0x38bdf8, transparent: true, opacity: 0.7
+    });
     const tetherLine = new THREE.Line(tetherGeo, tetherMat);
     tetherLine.visible = false;
     scene.add(tetherLine);
@@ -659,15 +790,18 @@
     let handLostStartTime = null;
     let releaseStartTime = null;
 
-    const handPos = new THREE.Vector3(0, 0, 0.5);
+    const handPos = new THREE.Vector3(0, 0, -0.5);
     const tmpTargetAnchor = new THREE.Vector3();
     const tmpForce = new THREE.Vector3();
+    const tmpCursorNdc = new THREE.Vector3();
+    const tmpBodyNdc = new THREE.Vector3();
 
     function resetGame() {
       for (const b of bodies) {
         b.pos.copy(b.initPos);
         b.vel.set(0, 0, 0);
         b.mesh.rotation.set(0, 0, 0);
+        b.lastThudTime = 0;
       }
       bodies[1].locked = true;
       switchActivated = false;
@@ -687,14 +821,34 @@
       doorMesh.position.x = DOOR_CLOSED_X;
       keyholeRingMat.color.setHex(0xf59e0b);
       keyholeRing.scale.setScalar(1.0);
+      lockRingMesh.visible = false;
       clearOverlay.classList.remove("visible");
       missionBadge.textContent = "STEP 1: 鉄の重りを赤いスイッチに載せろ";
     }
 
+    function startCalibration() {
+      calib.active = true;
+      calib.startTime = 0;
+      calib.samples = 0;
+      calib.sumX = 0;
+      calib.sumY = 0;
+      calib.sumPalm = 0;
+      grabbedBody = null;
+      hoveredBody = null;
+      releaseStartTime = null;
+      calibBarFill.style.width = "0%";
+      calibDesc.textContent = "肘を机に置いた楽な姿勢で、手のひらをカメラへ1秒かざしてください";
+      calibBanner.classList.add("visible");
+    }
+
     resetGameBtn.addEventListener("click", resetGame);
     replayBtn.addEventListener("click", resetGame);
+    calibBtn.addEventListener("click", () => {
+      sfx.unlock();
+      startCalibration();
+    });
 
-    // --- 5. カスタム物理ステップ（GCゼロ・AABB衝突＋接地探索） ---
+    // --- 5. カスタム物理ステップ（GCゼロ・AABB衝突＋そっと置き＋着地効果音） ---
     function getSupportY(x, z, bottomY) {
       let highest = ROOM.floorY;
       for (let i = 0; i < staticColliders.length; i++) {
@@ -708,37 +862,36 @@
       return highest;
     }
 
-    function resolveStaticCollisions(b) {
+    function resolveStaticCollisions(b, nowMs) {
       let grounded = false;
+      let maxImpact = 0;
 
-      // 部屋の境界
       if (b.pos.x - b.half.x < ROOM.minX) {
         b.pos.x = ROOM.minX + b.half.x;
-        if (b.vel.x < 0) b.vel.x *= -0.25;
+        if (b.vel.x < 0) { maxImpact = Math.max(maxImpact, -b.vel.x); b.vel.x *= -0.25; }
       } else if (b.pos.x + b.half.x > ROOM.maxX) {
         b.pos.x = ROOM.maxX - b.half.x;
-        if (b.vel.x > 0) b.vel.x *= -0.25;
+        if (b.vel.x > 0) { maxImpact = Math.max(maxImpact, b.vel.x); b.vel.x *= -0.25; }
       }
 
       if (b.pos.y - b.half.y < ROOM.floorY) {
         b.pos.y = ROOM.floorY + b.half.y;
-        if (b.vel.y < 0) b.vel.y *= -0.2;
+        if (b.vel.y < 0) { maxImpact = Math.max(maxImpact, -b.vel.y); b.vel.y *= -0.18; }
         grounded = true;
       } else if (b.pos.y + b.half.y > ROOM.ceilY) {
         b.pos.y = ROOM.ceilY - b.half.y;
-        if (b.vel.y > 0) b.vel.y *= -0.2;
+        if (b.vel.y > 0) { maxImpact = Math.max(maxImpact, b.vel.y); b.vel.y *= -0.2; }
       }
 
       const frontWallZ = doorUnlocked ? ROOM.backZ : (ROOM.backZ + 0.18);
       if (b.pos.z - b.half.z < frontWallZ) {
         b.pos.z = frontWallZ + b.half.z;
-        if (b.vel.z < 0) b.vel.z *= -0.25;
+        if (b.vel.z < 0) { maxImpact = Math.max(maxImpact, -b.vel.z); b.vel.z *= -0.25; }
       } else if (b.pos.z + b.half.z > ROOM.frontZ) {
         b.pos.z = ROOM.frontZ - b.half.z;
-        if (b.vel.z > 0) b.vel.z *= -0.25;
+        if (b.vel.z > 0) { maxImpact = Math.max(maxImpact, b.vel.z); b.vel.z *= -0.25; }
       }
 
-      // 机・台座（静的AABB）との押し戻し
       for (let i = 0; i < staticColliders.length; i++) {
         const box = staticColliders[i];
         const ox = Math.min(b.pos.x + b.half.x, box.maxX) - Math.max(b.pos.x - b.half.x, box.minX);
@@ -751,7 +904,7 @@
         if (oy <= ox && oy <= oz) {
           if (b.pos.y >= (box.minY + box.maxY) * 0.5) {
             b.pos.y += oy;
-            if (b.vel.y < 0) b.vel.y *= -0.2;
+            if (b.vel.y < 0) { maxImpact = Math.max(maxImpact, -b.vel.y); b.vel.y *= -0.18; }
             grounded = true;
           } else {
             b.pos.y -= oy;
@@ -759,26 +912,31 @@
           }
         } else if (ox <= oz) {
           b.pos.x += (b.pos.x >= (box.minX + box.maxX) * 0.5) ? ox : -ox;
+          maxImpact = Math.max(maxImpact, Math.abs(b.vel.x));
           b.vel.x *= -0.25;
         } else {
           b.pos.z += (b.pos.z >= (box.minZ + box.maxZ) * 0.5) ? oz : -oz;
+          maxImpact = Math.max(maxImpact, Math.abs(b.vel.z));
           b.vel.z *= -0.25;
         }
       }
 
       if (grounded) {
-        b.vel.x *= 0.82;
-        b.vel.z *= 0.82;
+        b.vel.x *= 0.80;
+        b.vel.z *= 0.80;
+      }
+
+      if (maxImpact > 1.7 && (nowMs - b.lastThudTime) > 150) {
+        b.lastThudTime = nowMs;
+        sfx.playThud(maxImpact, b.mass);
       }
     }
 
-    function stepPhysics(dt) {
-      // 1. 動的オブジェクトの更新
+    function stepPhysics(dt, nowMs) {
       for (let i = 0; i < bodies.length; i++) {
         const b = bodies[i];
         const isGrabbed = (grabbedBody === b);
 
-        // 解錠演出中は鍵穴へスナップ固定
         if (doorUnlocked && b.id === "key") {
           b.pos.set(KEYHOLE_POS.x, KEYHOLE_POS.y, KEYHOLE_POS.z + 0.16);
           b.vel.set(0, 0, 0);
@@ -789,17 +947,23 @@
         }
 
         if (isGrabbed) {
-          // ハンドロスト猶予中は現在の空中でホバリング静止（落下ストレス防止）
+          const isSoftDropPreparing = (!isHandClosed && releaseStartTime !== null);
+
           if (!hasDetectedHand && handLostStartTime !== null) {
+            // ハンドロスト猶予中: 空中ホバリング静止
             b.vel.multiplyScalar(0.75);
+          } else if (isSoftDropPreparing) {
+            // 快適化③: そっと置き準備（手が開き始めたら水平慣性をブレーキして真下へ落とす準備）
+            b.vel.x *= 0.62;
+            b.vel.z *= 0.62;
+            b.vel.y *= 0.78;
           } else {
             tmpTargetAnchor.copy(cursorMesh.position);
 
-            // 鍵を持っているときに鍵穴へ近づいたらソフト・マグネット吸着
             if (b.id === "key" && switchActivated) {
               const distToHole = tmpTargetAnchor.distanceTo(KEYHOLE_POS);
-              if (distToHole < 1.15) {
-                const pull = THREE.MathUtils.clamp(1 - distToHole / 1.15, 0, 1);
+              if (distToHole < 1.2) {
+                const pull = THREE.MathUtils.clamp(1 - distToHole / 1.2, 0, 1);
                 tmpTargetAnchor.lerp(
                   tmpForce.set(KEYHOLE_POS.x, KEYHOLE_POS.y, KEYHOLE_POS.z + 0.22),
                   0.45 + pull * 0.45
@@ -812,7 +976,6 @@
               }
             }
 
-            // バネ・ダンパー力 + わずかな重力で質量差（重り vs 鍵）を体感させる
             const ax = (tmpTargetAnchor.x - b.pos.x) * (config.springStiffness / b.mass) - b.vel.x * b.damping;
             const ay = (tmpTargetAnchor.y - b.pos.y) * (config.springStiffness / b.mass) - b.vel.y * b.damping - 2.6;
             const az = (tmpTargetAnchor.z - b.pos.z) * (config.springStiffness / b.mass) - b.vel.z * b.damping;
@@ -822,16 +985,14 @@
             b.vel.z += az * dt;
           }
         } else {
-          // 通常重力落下 + 空気減衰
           b.vel.y -= 14.5 * dt;
           b.vel.multiplyScalar(1 - 1.2 * dt);
         }
 
         b.pos.addScaledVector(b.vel, dt);
-        resolveStaticCollisions(b);
+        resolveStaticCollisions(b, nowMs);
         b.mesh.position.copy(b.pos);
 
-        // 真下の床・机面へドロップシャドウを投影（距離感補助）
         const groundY = getSupportY(b.pos.x, b.pos.z, b.pos.y - b.half.y);
         const heightAbove = Math.max(0, (b.pos.y - b.half.y) - groundY);
         b.shadow.visible = true;
@@ -840,11 +1001,11 @@
         b.shadow.scale.setScalar(shadowScale * (b.id === "weight" ? 1.0 : 0.72));
       }
 
-      // 2. ギミック1判定: 鉄の重りが赤いスイッチ上にあるか
+      // ギミック1: 圧力スイッチ判定
       const weight = bodies[0];
       const dxSw = weight.pos.x - SWITCH_POS.x;
       const dzSw = weight.pos.z - SWITCH_POS.z;
-      const onSwitch = (dxSw * dxSw + dzSw * dzSw) < 0.72 * 0.72 && weight.pos.y < ROOM.floorY + 0.55;
+      const onSwitch = (dxSw * dxSw + dzSw * dzSw) < 0.74 * 0.74 && weight.pos.y < ROOM.floorY + 0.58;
 
       if (onSwitch && !switchActivated) {
         switchActivated = true;
@@ -852,29 +1013,31 @@
         switchPlate.position.y = ROOM.floorY + 0.055;
         switchPlateMat.color.setHex(0x22c55e);
         barrierMesh.visible = false;
+        sfx.playSwitch(true);
         if (!doorUnlocked) {
           missionBadge.textContent = "STEP 2: 黄金の鍵を掴み、奥の鍵穴に差し込め！";
         }
       } else if (!onSwitch && switchActivated && !doorUnlocked) {
-        // 重りをどかすとスイッチが戻る
         switchActivated = false;
         bodies[1].locked = true;
         if (grabbedBody === bodies[1]) grabbedBody = null;
         switchPlate.position.y = ROOM.floorY + 0.1;
         switchPlateMat.color.setHex(0xef4444);
         barrierMesh.visible = true;
+        sfx.playSwitch(false);
         missionBadge.textContent = "STEP 1: 鉄の重りを赤いスイッチに載せろ";
       }
 
-      // 3. ギミック2判定: 黄金の鍵が鍵穴に差し込まれたか
+      // ギミック2: 鍵穴判定
       const key = bodies[1];
       if (switchActivated && !doorUnlocked) {
         const distKey = key.pos.distanceTo(KEYHOLE_POS);
-        if (distKey < 0.55) {
+        if (distKey < 0.58) {
           keyInsertProgress += dt * 2.2;
           if (keyInsertProgress >= 1.0) {
             doorUnlocked = true;
             grabbedBody = null;
+            sfx.playClear();
             missionBadge.textContent = "CLEAR! 扉が開いた！";
           }
         } else {
@@ -882,7 +1045,6 @@
         }
       }
 
-      // 4. 扉のスライドオープン＆クリア画面表示
       if (doorUnlocked) {
         doorProgress = Math.min(1, doorProgress + dt * 0.9);
         doorMesh.position.x = THREE.MathUtils.lerp(DOOR_CLOSED_X, DOOR_OPEN_X, doorProgress);
@@ -895,8 +1057,7 @@
       }
     }
 
-    // --- 6. 2択ジェスチャー判定（開く vs 掴む） ---
-    // 指が一部隠れても安定するよう「ピンチ（つまむ）」と「グー（握る）」の両方を掴みとして認識
+    // --- 6. 2択ジェスチャー＆快適化④: 視線ベース ソフト・ロックオン ---
     const medianX = new Median3Buffer();
     const medianY = new Median3Buffer();
     const medianZ = new Median3Buffer();
@@ -907,6 +1068,11 @@
     const filterZ = new OneEuroFilter(1.0, 0.4);
     const filterGrab = new OneEuroFilter(1.6, 2.0);
 
+    function resetSmoothing() {
+      medianX.reset(); medianY.reset(); medianZ.reset(); medianGrabScore.reset();
+      filterX.reset(); filterY.reset(); filterZ.reset(); filterGrab.reset();
+    }
+
     function computeGrabSignal(hand, worldHand, aspect) {
       const wrist = hand[0];
       const thumbTip = hand[4];
@@ -914,11 +1080,9 @@
       const midMcp = hand[9];
       const palmSize = Math.max(Math.hypot((wrist.x - midMcp.x) * aspect, wrist.y - midMcp.y), 0.05);
 
-      // (A) 親指-人差し指のピンチ近接度（小さいほど掴み）
       const pinchDist = Math.hypot((thumbTip.x - indexTip.x) * aspect, thumbTip.y - indexTip.y);
       const pinchRatio = pinchDist / palmSize;
 
-      // (B) 3D空間での指先カール度（手首→指先 / 手首→第2関節の比）
       const pts = worldHand || hand;
       const w = pts[0];
       const d = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
@@ -927,25 +1091,44 @@
       const rRing = d(w, pts[16]) / Math.max(d(w, pts[14]), 1e-4);
       const avgCurl = (rIdx + rMid + rRing) / 3;
 
-      // ピンチと握りの「より掴みに近い方」を0.0〜1.0へ正規化（低いほど掴み、高いほど開き）
       const pinchNorm = THREE.MathUtils.clamp((pinchRatio - 0.25) / 0.35, 0, 1);
       const fistNorm = THREE.MathUtils.clamp((avgCurl - 0.92) / 0.30, 0, 1);
       return { palmSize, grabScore: Math.min(pinchNorm, fistNorm) };
     }
 
+    // カメラ視点上の重なり（NDC距離）を優先してロックオン対象を決定
     function updateHoveredBody() {
+      const prevHovered = hoveredBody;
       hoveredBody = null;
-      let bestDist = config.grabRadius;
+
+      tmpCursorNdc.copy(handPos).project(camera);
+      let bestScore = Infinity;
+
       for (let i = 0; i < bodies.length; i++) {
         const b = bodies[i];
         if (b.locked) continue;
-        const dist = handPos.distanceTo(b.pos);
-        if (dist < bestDist) {
-          bestDist = dist;
-          hoveredBody = b;
+
+        tmpBodyNdc.copy(b.pos).project(camera);
+        const screenDist = Math.hypot(tmpCursorNdc.x - tmpBodyNdc.x, tmpCursorNdc.y - tmpBodyNdc.y);
+        const dist3d = handPos.distanceTo(b.pos);
+
+        // 画面上でカーソルが重なっていれば奥行き誤差を広く許容してロックオン
+        const inViewCone = screenDist < config.lockAssistNdc && dist3d < 3.6;
+        const inNearSphere = dist3d < 1.15;
+
+        if (inViewCone || inNearSphere) {
+          const score = screenDist * 2.4 + dist3d * 0.22;
+          if (score < bestScore) {
+            bestScore = score;
+            hoveredBody = b;
+          }
         }
       }
-      // ホバー中のアイテムをハイライト
+
+      if (hoveredBody && hoveredBody !== prevHovered) {
+        sfx.playHover();
+      }
+
       weightMat.color.setHex(
         (grabbedBody === bodies[0] || hoveredBody === bodies[0]) ? 0xfbbf24 : 0x94a3b8
       );
@@ -1035,19 +1218,52 @@
         hasDetectedHand = true;
         handLostStartTime = null;
 
-        const thumbTip = hand[4];
-        const indexTip = hand[8];
+        // 快適化③: 指先ではなく「手のひら重心（手首・人差し指付け根・小指付け根）」を基準点に採用
+        const palmX = (hand[0].x + hand[5].x + hand[17].x) / 3;
+        const palmY = (hand[0].y + hand[5].y + hand[17].y) / 3;
         const { palmSize, grabScore } = computeGrabSignal(hand, msg.worldLandmarks, msg.aspect);
 
-        const depthRatio = 0.17 / palmSize;
+        // 1秒キャリブレーション実行中
+        if (calib.active) {
+          if (calib.startTime === 0) calib.startTime = captureTime;
+          calib.sumX += palmX;
+          calib.sumY += palmY;
+          calib.sumPalm += palmSize;
+          calib.samples++;
+
+          const progress = THREE.MathUtils.clamp((captureTime - calib.startTime) / calib.durationMs, 0, 1);
+          calibBarFill.style.width = `${Math.round(progress * 100)}%`;
+          calibDesc.textContent = `そのままキープしてください... (${Math.round(progress * 100)}%)`;
+          setBadge("hold", "姿勢キャリブレーション中...");
+
+          if (progress >= 1 && calib.samples >= 3) {
+            calib.centerX = calib.sumX / calib.samples;
+            calib.centerY = calib.sumY / calib.samples;
+            calib.basePalmSize = THREE.MathUtils.clamp(calib.sumPalm / calib.samples, 0.08, 0.35);
+            calib.active = false;
+            calibBanner.classList.remove("visible");
+            resetSmoothing();
+            sfx.playCalibDone();
+            setBadge("idle", "キャリブ完了：パーで探索");
+            pendingInfoText = `姿勢登録完了（基準手サイズ: ${calib.basePalmSize.toFixed(3)}）`;
+          }
+
+          nextInferAllowedTime = Math.max(captureTime + ACTIVE_INFER_INTERVAL_MS, now + MIN_COOLDOWN_MS);
+          return;
+        }
+
+        // キャリブレーション済みの楽な姿勢を原点として部屋空間へマッピング
+        const depthRatio = calib.basePalmSize / palmSize;
         const depthSign = invertDepthToggle.checked ? 1 : -1;
-        const rawZ = THREE.MathUtils.clamp(Math.log2(depthRatio) * config.depthGain * depthSign, -3.7, 2.1);
+        const rawZ = THREE.MathUtils.clamp(-0.5 + Math.log2(depthRatio) * config.depthGain * depthSign, -3.7, 2.1);
 
         const tSec = captureTime / 1000;
         const fz = filterZ.filter(medianZ.push(rawZ), tSec);
         const perspScale = (camera.position.z - fz) / camera.position.z;
-        const rawX = (0.5 - (thumbTip.x + indexTip.x) * 0.5) * 6.4 * perspScale;
-        const rawY = (0.5 - (thumbTip.y + indexTip.y) * 0.5) * 4.4 * perspScale;
+
+        // 狭い腕の動きで部屋全体へ届くように少し広めのゲインを設定
+        const rawX = (calib.centerX - palmX) * 7.2 * perspScale;
+        const rawY = (calib.centerY - palmY) * 5.0 * perspScale;
 
         const fx = THREE.MathUtils.clamp(filterX.filter(medianX.push(rawX), tSec), -3.0, 3.0);
         const fy = THREE.MathUtils.clamp(filterY.filter(medianY.push(rawY), tSec), -1.8, 2.2);
@@ -1057,7 +1273,6 @@
         cursorMesh.visible = true;
         cursorShadow.visible = true;
 
-        // 2択ヒステリシス判定（0.35未満で掴み開始、0.55超で解放候補）
         if (!isHandClosed && fGrab < 0.35) {
           isHandClosed = true;
         } else if (isHandClosed && fGrab > 0.55) {
@@ -1068,9 +1283,16 @@
           if (!isHandClosed) {
             if (releaseStartTime === null) releaseStartTime = captureTime;
             if (captureTime - releaseStartTime >= config.releaseMs) {
+              // そっと置き完了: 水平速度を大幅カットして真下へ落とす
+              grabbedBody.vel.x *= 0.15;
+              grabbedBody.vel.z *= 0.15;
+              grabbedBody.vel.y = Math.min(grabbedBody.vel.y, 0);
               grabbedBody = null;
               releaseStartTime = null;
+              sfx.playRelease();
               setBadge("idle", "パー（開く）：探索中");
+            } else {
+              setBadge("hold", `そっと置き準備中...`);
             }
           } else {
             releaseStartTime = null;
@@ -1081,15 +1303,25 @@
           if (isHandClosed && hoveredBody) {
             grabbedBody = hoveredBody;
             releaseStartTime = null;
+            sfx.playGrab();
             setBadge("grab", `掴み中：${grabbedBody.name}`);
           } else if (hoveredBody) {
-            setBadge("idle", `対象接近（${hoveredBody.name}）：握って掴む`);
+            setBadge("idle", `ロックオン中（${hoveredBody.name}）：握って掴む`);
           } else {
             setBadge("idle", isHandClosed ? "グー（対象外）" : "パー（開く）：移動");
           }
         }
 
-        pendingInfoText = `カーソル(${fx.toFixed(1)}, ${fy.toFixed(1)}, ${fz.toFixed(1)}) | 掴み度:${(1 - fGrab).toFixed(2)}`;
+        pendingInfoText = `手のひら重心(${fx.toFixed(1)}, ${fy.toFixed(1)}, ${fz.toFixed(1)}) | 掴み度:${(1 - fGrab).toFixed(2)}`;
+      } else if (calib.active) {
+        // キャリブ中に手が消えたらカウントをリセットして待機
+        calib.startTime = 0;
+        calib.samples = 0;
+        calib.sumX = 0;
+        calib.sumY = 0;
+        calib.sumPalm = 0;
+        calibBarFill.style.width = "0%";
+        calibDesc.textContent = "手が映っていません。楽な姿勢で手のひらをカメラへ見せてください";
       } else if (hasDetectedHand) {
         if (handLostStartTime === null) handLostStartTime = captureTime;
         const elapsed = captureTime - handLostStartTime;
@@ -1101,11 +1333,11 @@
         } else {
           hasDetectedHand = false;
           grabbedBody = null;
+          hoveredBody = null;
           isHandClosed = false;
           cursorMesh.visible = false;
           cursorShadow.visible = false;
-          medianX.reset(); medianY.reset(); medianZ.reset(); medianGrabScore.reset();
-          filterX.reset(); filterY.reset(); filterZ.reset(); filterGrab.reset();
+          resetSmoothing();
           setBadge("idle", "手未検出（省電力待機）");
           pendingInfoText = "手をカメラの前にかざしてください";
         }
@@ -1114,7 +1346,7 @@
         pendingInfoText = "手をカメラの前にかざしてください";
       }
 
-      const interval = hasDetectedHand ? ACTIVE_INFER_INTERVAL_MS : IDLE_INFER_INTERVAL_MS;
+      const interval = (hasDetectedHand || calib.active) ? ACTIVE_INFER_INTERVAL_MS : IDLE_INFER_INTERVAL_MS;
       nextInferAllowedTime = Math.max(captureTime + interval, now + MIN_COOLDOWN_MS);
     }
 
@@ -1203,27 +1435,42 @@
           lastRenderTime = now;
           renderPerf.record(now);
 
-          // カーソル滑らか追従
           cursorMesh.position.lerp(handPos, 0.45);
           if (cursorShadow.visible) {
             const cGround = getSupportY(cursorMesh.position.x, cursorMesh.position.z, cursorMesh.position.y);
             cursorShadow.position.set(cursorMesh.position.x, cGround + 0.01, cursorMesh.position.z);
           }
 
-          // カスタム物理ステップ計測・更新
           const p0 = performance.now();
-          stepPhysics(FIXED_PHYSICS_DT);
+          stepPhysics(FIXED_PHYSICS_DT, now);
           physicsPerf.record(now, performance.now() - p0);
 
-          // 念動力テザー線（掴み中のオブジェクトとカーソルを接続）
+          // 予告線（ロックオン中＝水色）＆ 念動力ビーム（掴み中＝オレンジ）
           if (grabbedBody) {
             tetherLine.visible = true;
+            tetherMat.color.setHex(0xf97316);
+            tetherMat.opacity = 0.95;
             const attr = tetherLine.geometry.attributes.position;
             attr.setXYZ(0, cursorMesh.position.x, cursorMesh.position.y, cursorMesh.position.z);
             attr.setXYZ(1, grabbedBody.pos.x, grabbedBody.pos.y, grabbedBody.pos.z);
             attr.needsUpdate = true;
+            lockRingMesh.visible = false;
+          } else if (hoveredBody && cursorMesh.visible && !calib.active) {
+            tetherLine.visible = true;
+            tetherMat.color.setHex(0x38bdf8);
+            tetherMat.opacity = 0.55;
+            const attr = tetherLine.geometry.attributes.position;
+            attr.setXYZ(0, cursorMesh.position.x, cursorMesh.position.y, cursorMesh.position.z);
+            attr.setXYZ(1, hoveredBody.pos.x, hoveredBody.pos.y, hoveredBody.pos.z);
+            attr.needsUpdate = true;
+
+            lockRingMesh.visible = true;
+            lockRingMesh.position.copy(hoveredBody.pos);
+            lockRingMesh.lookAt(camera.position);
+            lockRingMesh.scale.setScalar(1.0 + Math.sin(now * 0.01) * 0.08);
           } else {
             tetherLine.visible = false;
+            lockRingMesh.visible = false;
           }
 
           renderer.render(scene, camera);
@@ -1234,6 +1481,11 @@
 
       requestAnimationFrame(animate);
     }
+
+    sfxToggle.addEventListener("change", () => {
+      sfx.enabled = sfxToggle.checked;
+      if (sfx.enabled) sfx.unlock();
+    });
 
     invertDepthToggle.addEventListener("change", () => {
       medianZ.reset();
@@ -1273,6 +1525,7 @@
 
     startBtn.addEventListener("click", async () => {
       startBtn.disabled = true;
+      sfx.unlock();
       info.textContent = "Workerモデル読み込み中...";
       try {
         await Promise.all([
@@ -1280,6 +1533,9 @@
           startCamera()
         ]);
         resetGame();
+        calibBtn.disabled = false;
+        // 起動直後に自動で1秒キャリブレーションを開始
+        startCalibration();
         pendingInfoText = `稼働中（Worker:${activeDelegate}）`;
         if (!animStarted) {
           animStarted = true;
