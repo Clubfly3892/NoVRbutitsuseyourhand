@@ -2,9 +2,9 @@
 <html lang="ja">
 <head>
   <meta charset="UTF-8" />
-  <title>3Dハンドトラッキング脱出プロトタイプ (快適化アップデート版)</title>
+  <title>3Dハンドトラッキング 3面脱出ゲーム (N4020最適化・完全版)</title>
   <style>
-    body { font-family: sans-serif; margin: 16px; background: #14171f; color: #eee; }
+    body { font-family: sans-serif; margin: 14px; background: #14171f; color: #eee; }
     .controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 8px; }
     .controls select, .controls button {
       background: #232730; color: #f1f5f9;
@@ -18,6 +18,7 @@
     .stage { width: 640px; }
     .container { position: relative; width: 640px; height: 480px; overflow: hidden; border: 1px solid #334155; }
     #threeCanvas { width: 640px; height: 480px; display: block; background: #111; }
+
     #gestureBadge {
       position: absolute; left: 10px; top: 10px;
       padding: 6px 12px; border-radius: 6px;
@@ -26,49 +27,86 @@
       border: 1px solid #38bdf8; color: #e0f2fe;
       pointer-events: none;
     }
-    #missionBadge {
-      position: absolute; left: 10px; bottom: 10px;
-      padding: 6px 12px; border-radius: 6px;
-      font-size: 13px; font-weight: bold;
-      background: rgba(15, 23, 42, 0.82);
-      border: 1px solid #64748b; color: #f8fafc;
-      pointer-events: none;
+    #compassBadge {
+      position: absolute; left: 50%; top: 10px; transform: translateX(-50%);
+      padding: 4px 12px; border-radius: 999px;
+      font-family: monospace; font-size: 12px; font-weight: bold;
+      background: rgba(15, 23, 42, 0.80);
+      border: 1px solid #475569; color: #cbd5e1;
+      pointer-events: none; white-space: nowrap;
     }
     #perfBadge {
       position: absolute; right: 10px; top: 10px;
       padding: 6px 10px; border-radius: 6px;
-      font-family: monospace; font-size: 12px; line-height: 1.45;
+      font-family: monospace; font-size: 11px; line-height: 1.45;
       background: rgba(15, 23, 42, 0.78);
       border: 1px solid #475569; color: #e2e8f0;
       text-align: right; pointer-events: none;
     }
+    #missionBadge {
+      position: absolute; left: 10px; bottom: 10px;
+      max-width: 465px;
+      padding: 6px 12px; border-radius: 6px;
+      font-size: 13px; font-weight: bold;
+      background: rgba(15, 23, 42, 0.86);
+      border: 1px solid #64748b; color: #f8fafc;
+      pointer-events: none;
+    }
+
+    .pan-indicator {
+      position: absolute; top: 50%; transform: translateY(-50%);
+      width: 34px; height: 110px;
+      display: flex; flex-direction: column;
+      align-items: center; justify-content: center; gap: 4px;
+      border-radius: 8px; font-size: 11px; font-weight: bold;
+      background: rgba(15, 23, 42, 0.35);
+      border: 1px solid rgba(148, 163, 184, 0.25);
+      color: rgba(203, 213, 225, 0.45);
+      pointer-events: none;
+      transition: background 0.12s, border-color 0.12s, color 0.12s;
+    }
+    #panLeftInd { left: 6px; }
+    #panRightInd { right: 6px; }
+    .pan-indicator.priming {
+      background: rgba(56, 189, 248, 0.22);
+      border-color: rgba(56, 189, 248, 0.7);
+      color: #bae6fd;
+    }
+    .pan-indicator.active {
+      background: rgba(56, 189, 248, 0.48);
+      border-color: #38bdf8;
+      color: #ffffff;
+    }
+    .pan-indicator.limit {
+      background: rgba(100, 116, 139, 0.25);
+      border-color: rgba(148, 163, 184, 0.35);
+      color: rgba(148, 163, 184, 0.55);
+    }
+
     #calibBanner {
       position: absolute; left: 50%; top: 50%;
       transform: translate(-50%, -50%);
-      width: 340px; padding: 14px 16px;
+      width: 350px; padding: 14px 16px;
       border-radius: 10px; text-align: center;
-      background: rgba(15, 23, 42, 0.90);
+      background: rgba(15, 23, 42, 0.92);
       border: 1px solid #38bdf8; color: #f8fafc;
-      display: none; pointer-events: none;
-      box-sizing: border-box;
+      display: none; pointer-events: none; box-sizing: border-box;
     }
     #calibBanner.visible { display: block; }
     #calibBanner .calib-title { font-size: 15px; font-weight: bold; color: #38bdf8; margin-bottom: 6px; }
     #calibBanner .calib-desc { font-size: 12px; color: #cbd5e1; margin-bottom: 10px; line-height: 1.45; }
-    .calib-bar-bg {
-      width: 100%; height: 8px; border-radius: 4px;
-      background: #1e293b; overflow: hidden;
-    }
+    .calib-bar-bg { width: 100%; height: 8px; border-radius: 4px; background: #1e293b; overflow: hidden; }
     #calibBarFill {
       width: 0%; height: 100%;
       background: linear-gradient(90deg, #38bdf8, #4ade80);
       transition: width 0.08s linear;
     }
+
     #clearOverlay {
       position: absolute; inset: 0;
       display: none; flex-direction: column;
       align-items: center; justify-content: center;
-      background: rgba(15, 23, 42, 0.76);
+      background: rgba(15, 23, 42, 0.78);
       text-align: center; pointer-events: auto;
     }
     #clearOverlay.visible { display: flex; }
@@ -80,16 +118,16 @@
     }
     #video {
       position: absolute; right: 8px; bottom: 8px;
-      width: 144px; height: 108px;
+      width: 136px; height: 102px;
       border: 1px solid #555; transform: scaleX(-1);
     }
     #video.preview-hidden {
       width: 1px; height: 1px; opacity: 0; border: none; pointer-events: none;
     }
-    #info { margin-top: 8px; font-family: monospace; font-size: 13px; min-height: 1.4em; color: #94a3b8; }
+    #info { margin-top: 8px; font-family: monospace; font-size: 12px; min-height: 1.4em; color: #94a3b8; }
 
     .side-panel {
-      width: 300px;
+      width: 310px;
       background: #1e222b;
       border: 1px solid #334155;
       border-radius: 8px;
@@ -98,24 +136,31 @@
     }
     .side-panel h3 { margin: 0 0 8px 0; font-size: 14px; color: #f8fafc; }
     .guide-box {
-      font-size: 12px; line-height: 1.6; color: #cbd5e1;
+      font-size: 12px; line-height: 1.55; color: #cbd5e1;
       background: #151821; border: 1px solid #2e3545;
       border-radius: 6px; padding: 8px 10px; margin-bottom: 12px;
     }
     .guide-box b { color: #38bdf8; }
-    .param-row { margin-bottom: 10px; }
+    .guide-step { margin-bottom: 5px; }
+    .guide-step.done { color: #64748b; text-decoration: line-through; }
+    .param-row { margin-bottom: 9px; }
     .param-header {
       display: flex; justify-content: space-between;
       font-size: 12px; color: #cbd5e1; margin-bottom: 3px;
     }
     .param-val { font-family: monospace; color: #38bdf8; font-weight: bold; }
     .param-row input[type="range"] { width: 100%; margin: 0; }
+    .param-row select {
+      width: 100%; background: #151821; color: #f1f5f9;
+      border: 1px solid #475569; border-radius: 4px; padding: 4px 6px; font-size: 12px;
+    }
   </style>
 </head>
 <body>
   <div class="controls">
     <button id="startBtn">カメラ開始</button>
     <button id="calibBtn" disabled>姿勢キャリブ (1秒)</button>
+    <button id="centerCamBtn">正面へ戻す</button>
     <button id="resetGameBtn">部屋をリセット</button>
     <label>
       Worker:
@@ -129,7 +174,7 @@
     <label><input type="checkbox" id="previewToggle" checked /> カメラ小窓</label>
   </div>
   <div class="legend">
-    2択ジェスチャー: <b>パー（開く）</b>＝移動・そっと置き ／ <b>ピンチまたはグー（掴む）</b>＝ロックオン対象を念動力で運搬
+    操作: <b>パーで左右端へ寄せる</b>＝カメラパン（±60°）／ <b>パーで押し当て</b>＝壁ボタン ／ <b>ピンチまたはグー</b>＝掴み・引き出し・クランク公転・レール操作
   </div>
 
   <div class="workspace">
@@ -137,8 +182,11 @@
       <div class="container">
         <canvas id="threeCanvas" width="480" height="360"></canvas>
         <div id="gestureBadge">待機中</div>
-        <div id="missionBadge">STEP 1: 鉄の重りを赤いスイッチに載せろ</div>
+        <div id="compassBadge">正面 0°</div>
         <div id="perfBadge">MP: -- fps [--] | 推論: -- ms<br />3D: -- fps | 物理: -- ms</div>
+        <div class="pan-indicator" id="panLeftInd"><span>◀</span><span>左</span></div>
+        <div class="pan-indicator" id="panRightInd"><span>▶</span><span>右</span></div>
+        <div id="missionBadge">STEP 1: 右壁へパンし、3つの壁ボタンをパーで押せ</div>
         <div id="calibBanner">
           <div class="calib-title">楽な姿勢キャリブレーション (1秒)</div>
           <div class="calib-desc" id="calibDesc">肘を机に置いた楽な姿勢で、手のひらをカメラへ1秒かざしてください</div>
@@ -155,17 +203,44 @@
     </div>
 
     <aside class="side-panel">
-      <h3>脱出の手順</h3>
+      <h3>3面脱出の手順</h3>
       <div class="guide-box">
-        1. 左手前の机にある<b>鉄の重り</b>に照準（青い予告線）を合わせて掴み、右床の<b>赤いスイッチ</b>へそっと置きます。<br />
-        2. 左奥のバリアが消えたら<b>黄金の鍵</b>を掴みます。<br />
-        3. 手を奥へ押し込み、奥の壁の<b>鍵穴</b>に差し込むと扉が開きます。
+        <div class="guide-step" id="step1Text">1. <b>右壁(+50°)</b>: 壁ボタン3つをパーで押し、<b>スライドレール</b>を上まで上げて通電。</div>
+        <div class="guide-step" id="step2Text">2. <b>左壁(-50°)</b>: <b>引き出し</b>を手前へ引いて<b>鉄の重り</b>を出し、<b>クランク</b>を2回転させてシャッター開放。</div>
+        <div class="guide-step" id="step3Text">3. <b>正面(0°)</b>: 鉄の重りを床の<b>赤いスイッチ</b>に載せて鍵バリアを解除。</div>
+        <div class="guide-step" id="step4Text">4. <b>正面(0°)</b>: <b>黄金の鍵</b>を掴み、奥の<b>鍵穴</b>に差し込んで脱出！</div>
       </div>
 
-      <h3>操作・物理パラメータ調整</h3>
+      <h3>パン・操作パラメータ調整</h3>
       <div class="param-row">
         <div class="param-header">
-          <label for="paramHandLost">手ロスト猶予（空中ホバリング）</label>
+          <label for="paramGrabPanMode">掴み中のカメラパン挙動</label>
+        </div>
+        <select id="paramGrabPanMode">
+          <option value="lock" selected>停止（パー限定・誤パン完全防止）</option>
+          <option value="slow30">30%低速パン（持ち運び用）</option>
+        </select>
+      </div>
+
+      <div class="param-row">
+        <div class="param-header">
+          <label for="paramPanDeadzone">パン中央デッドゾーン</label>
+          <span class="param-val" id="valPanDeadzone">±0.62</span>
+        </div>
+        <input type="range" id="paramPanDeadzone" min="0.45" max="0.80" step="0.01" value="0.62" />
+      </div>
+
+      <div class="param-row">
+        <div class="param-header">
+          <label for="paramPanSpeed">パン最大速度</label>
+          <span class="param-val" id="valPanSpeed">50 °/s</span>
+        </div>
+        <input type="range" id="paramPanSpeed" min="25" max="80" step="5" value="50" />
+      </div>
+
+      <div class="param-row">
+        <div class="param-header">
+          <label for="paramHandLost">手ロスト猶予（空中静止）</label>
           <span class="param-val" id="valHandLost">450 ms</span>
         </div>
         <input type="range" id="paramHandLost" min="100" max="1000" step="50" value="450" />
@@ -184,23 +259,15 @@
           <label for="paramLockAssist">視線ロックオン範囲</label>
           <span class="param-val" id="valLockAssist">0.28</span>
         </div>
-        <input type="range" id="paramLockAssist" min="0.12" max="0.45" step="0.01" value="0.28" />
-      </div>
-
-      <div class="param-row">
-        <div class="param-header">
-          <label for="paramSpring">バネ牽引の強さ</label>
-          <span class="param-val" id="valSpring">75</span>
-        </div>
-        <input type="range" id="paramSpring" min="35" max="140" step="5" value="75" />
+        <input type="range" id="paramLockAssist" min="0.14" max="0.45" step="0.01" value="0.28" />
       </div>
 
       <div class="param-row">
         <div class="param-header">
           <label for="paramDepthGain">奥行き感度（カメラ前後）</label>
-          <span class="param-val" id="valDepthGain">3.3</span>
+          <span class="param-val" id="valDepthGain">2.9</span>
         </div>
-        <input type="range" id="paramDepthGain" min="2.0" max="5.0" step="0.1" value="3.3" />
+        <input type="range" id="paramDepthGain" min="1.8" max="4.5" step="0.1" value="2.9" />
       </div>
     </aside>
   </div>
@@ -216,10 +283,13 @@
     const RENDER_TOLERANCE_MS = 2.0;
     const FIXED_PHYSICS_DT = 1 / 30;
 
-    const ACTIVE_INFER_INTERVAL_MS = 100; // 追跡中: 最大10fps
-    const IDLE_INFER_INTERVAL_MS = 260;   // 未検出時: 約3.8fps
+    const ACTIVE_INFER_INTERVAL_MS = 100;
+    const IDLE_INFER_INTERVAL_MS = 260;
     const MIN_COOLDOWN_MS = 35;
     const UI_UPDATE_INTERVAL_MS = 250;
+
+    const MAX_YAW_RAD = THREE.MathUtils.degToRad(60); // ±60°パン上限
+    const PAN_DELAY_MS = 180;
 
     // --- MediaPipe 推論専用 Web Worker（MIMEチェック回避済み・単一HTML完結） ---
     const WORKER_SOURCE = [
@@ -326,13 +396,12 @@
       '};'
     ].join("\n");
 
-    // --- 快適化①: Web Audio API プロシージャル効果音（外部ファイル・メモリ消費ゼロ） ---
+    // --- プロシージャル効果音（Web Audio API・アセットゼロ） ---
     class SoundEngine {
       constructor() {
         this.ctx = null;
         this.enabled = true;
       }
-
       unlock() {
         if (!this.ctx) {
           const AudioCtx = window.AudioContext || window.webkitAudioContext;
@@ -342,59 +411,65 @@
           this.ctx.resume().catch(() => {});
         }
       }
-
-      playTone(freqStart, freqEnd, duration, type = "sine", gainPeak = 0.08, delay = 0) {
+      playTone(f0, f1, dur, type = "sine", gainPeak = 0.08, delay = 0) {
         if (!this.enabled || !this.ctx || this.ctx.state !== "running") return;
         const t0 = this.ctx.currentTime + delay;
         const osc = this.ctx.createOscillator();
         const gain = this.ctx.createGain();
         osc.type = type;
-        osc.frequency.setValueAtTime(freqStart, t0);
-        if (freqEnd !== freqStart) {
-          osc.frequency.exponentialRampToValueAtTime(Math.max(20, freqEnd), t0 + duration);
-        }
+        osc.frequency.setValueAtTime(f0, t0);
+        if (f1 !== f0) osc.frequency.exponentialRampToValueAtTime(Math.max(20, f1), t0 + dur);
         gain.gain.setValueAtTime(0.0001, t0);
-        gain.gain.linearRampToValueAtTime(gainPeak, t0 + 0.012);
-        gain.gain.exponentialRampToValueAtTime(0.0001, t0 + duration);
+        gain.gain.linearRampToValueAtTime(gainPeak, t0 + 0.01);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
         osc.connect(gain);
         gain.connect(this.ctx.destination);
         osc.start(t0);
-        osc.stop(t0 + duration + 0.02);
+        osc.stop(t0 + dur + 0.02);
       }
-
-      playHover() {
-        this.playTone(760, 920, 0.045, "triangle", 0.035);
-      }
-
+      playHover() { this.playTone(760, 920, 0.04, "triangle", 0.03); }
       playGrab() {
-        this.playTone(260, 440, 0.09, "sine", 0.08);
-        this.playTone(520, 660, 0.08, "triangle", 0.035, 0.025);
+        this.playTone(260, 440, 0.08, "sine", 0.075);
+        this.playTone(520, 660, 0.07, "triangle", 0.03, 0.02);
       }
-
-      playRelease() {
-        this.playTone(360, 220, 0.075, "sine", 0.055);
+      playRelease() { this.playTone(350, 210, 0.07, "sine", 0.05); }
+      playButton(idx) {
+        const base = 520 + idx * 110;
+        this.playTone(base, base * 1.25, 0.09, "sine", 0.075);
       }
-
-      playThud(impactSpeed, mass) {
-        const vol = THREE.MathUtils.clamp((impactSpeed - 1.5) * 0.022, 0.015, 0.11);
-        const baseFreq = mass > 1.5 ? 115 : 195;
-        this.playTone(baseFreq, 42, 0.11, "triangle", vol);
+      playDetent(step) {
+        this.playTone(420 + step * 95, 520 + step * 95, 0.045, "triangle", 0.055);
       }
-
-      playSwitch(activated) {
-        if (activated) {
-          this.playTone(330, 330, 0.07, "square", 0.04);
+      playRatchet(progress) {
+        const f = 320 + progress * 380;
+        this.playTone(f, f * 0.72, 0.035, "square", 0.035);
+      }
+      playStopper() { this.playTone(150, 62, 0.11, "triangle", 0.09); }
+      playPowerOn() {
+        this.playTone(220, 440, 0.16, "sawtooth", 0.045, 0);
+        this.playTone(440, 660, 0.18, "sine", 0.07, 0.12);
+        this.playTone(880, 880, 0.22, "triangle", 0.06, 0.26);
+      }
+      playShutterOpen() {
+        this.playTone(180, 320, 0.25, "sawtooth", 0.04, 0);
+        this.playTone(587.33, 880, 0.22, "sine", 0.075, 0.18);
+      }
+      playThud(speed, mass) {
+        const vol = THREE.MathUtils.clamp((speed - 1.5) * 0.022, 0.015, 0.11);
+        this.playTone(mass > 1.5 ? 115 : 195, 42, 0.11, "triangle", vol);
+      }
+      playSwitch(on) {
+        if (on) {
+          this.playTone(330, 330, 0.06, "square", 0.04);
           this.playTone(523.25, 659.25, 0.16, "sine", 0.08, 0.05);
         } else {
-          this.playTone(310, 190, 0.12, "triangle", 0.05);
+          this.playTone(300, 180, 0.11, "triangle", 0.05);
         }
       }
-
       playCalibDone() {
         this.playTone(587.33, 587.33, 0.08, "sine", 0.07, 0);
         this.playTone(880, 880, 0.14, "sine", 0.08, 0.09);
       }
-
       playClear() {
         this.playTone(523.25, 523.25, 0.14, "sine", 0.08, 0.0);
         this.playTone(659.25, 659.25, 0.14, "sine", 0.08, 0.10);
@@ -402,16 +477,11 @@
         this.playTone(1046.5, 1046.5, 0.34, "triangle", 0.09, 0.30);
       }
     }
-
     const sfx = new SoundEngine();
 
-    // --- フィルタ・バッファユーティリティ（GCゼロ） ---
+    // --- フィルタ・計測ユーティリティ（GCゼロ） ---
     class Median3Buffer {
-      constructor() {
-        this.buf = new Float32Array(3);
-        this.count = 0;
-        this.idx = 0;
-      }
+      constructor() { this.buf = new Float32Array(3); this.count = 0; this.idx = 0; }
       reset() { this.count = 0; this.idx = 0; }
       push(v) {
         this.buf[this.idx] = v;
@@ -425,16 +495,11 @@
 
     class OneEuroFilter {
       constructor(minCutoff = 1.2, beta = 0.45, dCutoff = 1.0) {
-        this.minCutoff = minCutoff;
-        this.beta = beta;
-        this.dCutoff = dCutoff;
+        this.minCutoff = minCutoff; this.beta = beta; this.dCutoff = dCutoff;
         this.reset();
       }
       reset() { this.prevX = null; this.prevDx = 0; this.prevTime = null; }
-      alpha(cutoff, dt) {
-        const r = 2 * Math.PI * cutoff * dt;
-        return r / (r + 1);
-      }
+      alpha(cutoff, dt) { const r = 2 * Math.PI * cutoff * dt; return r / (r + 1); }
       filter(x, timestampSec) {
         if (this.prevTime === null) {
           this.prevX = x; this.prevDx = 0; this.prevTime = timestampSec;
@@ -457,12 +522,10 @@
 
     class RateTracker {
       constructor(windowMs = 1200, capacity = 96) {
-        this.windowMs = windowMs;
-        this.capacity = capacity;
+        this.windowMs = windowMs; this.capacity = capacity;
         this.times = new Float64Array(capacity);
         this.values = new Float32Array(capacity);
-        this.count = 0;
-        this.idx = 0;
+        this.count = 0; this.idx = 0;
       }
       record(nowMs, val = 0) {
         this.times[this.idx] = nowMs;
@@ -482,21 +545,22 @@
           }
         }
         const fps = (n >= 2 && newest > oldest) ? ((n - 1) * 1000) / (newest - oldest) : 0;
-        const avg = n > 0 ? sum / n : 0;
-        return { fps, avg };
+        return { fps, avg: n > 0 ? sum / n : 0 };
       }
     }
 
     // --- 設定パラメータ ---
     const config = {
+      grabPanMode: "lock",  // "lock" (パー限定) | "slow30" (掴み中30%低速)
+      panDeadzone: 0.62,
+      panMaxDegPerSec: 50,
       handLostMs: 450,
       releaseMs: 140,
       lockAssistNdc: 0.28,
-      springStiffness: 75,
-      depthGain: 3.3
+      springStiffness: 78,
+      depthGain: 2.9
     };
 
-    // --- 快適化②: 1秒「楽な姿勢」キャリブレーション状態 ---
     const calib = {
       active: false,
       startTime: 0,
@@ -510,11 +574,15 @@
       basePalmSize: 0.17
     };
 
+    // --- DOM 要素参照 ---
     const video = document.getElementById("video");
     const threeCanvas = document.getElementById("threeCanvas");
     const gestureBadge = document.getElementById("gestureBadge");
+    const compassBadge = document.getElementById("compassBadge");
     const missionBadge = document.getElementById("missionBadge");
     const perfBadge = document.getElementById("perfBadge");
+    const panLeftInd = document.getElementById("panLeftInd");
+    const panRightInd = document.getElementById("panRightInd");
     const calibBanner = document.getElementById("calibBanner");
     const calibDesc = document.getElementById("calibDesc");
     const calibBarFill = document.getElementById("calibBarFill");
@@ -523,12 +591,20 @@
     const info = document.getElementById("info");
     const startBtn = document.getElementById("startBtn");
     const calibBtn = document.getElementById("calibBtn");
+    const centerCamBtn = document.getElementById("centerCamBtn");
     const resetGameBtn = document.getElementById("resetGameBtn");
     const replayBtn = document.getElementById("replayBtn");
     const delegateSelect = document.getElementById("delegateSelect");
     const sfxToggle = document.getElementById("sfxToggle");
     const invertDepthToggle = document.getElementById("invertDepthToggle");
     const previewToggle = document.getElementById("previewToggle");
+    const grabPanSelect = document.getElementById("paramGrabPanMode");
+    const stepTexts = [
+      document.getElementById("step1Text"),
+      document.getElementById("step2Text"),
+      document.getElementById("step3Text"),
+      document.getElementById("step4Text")
+    ];
 
     function bindSlider(inputId, valId, key, fmt) {
       const inp = document.getElementById(inputId);
@@ -538,21 +614,22 @@
         val.textContent = fmt(config[key]);
       });
     }
+    bindSlider("paramPanDeadzone", "valPanDeadzone", "panDeadzone", (v) => `±${v.toFixed(2)}`);
+    bindSlider("paramPanSpeed", "valPanSpeed", "panMaxDegPerSec", (v) => `${v} °/s`);
     bindSlider("paramHandLost", "valHandLost", "handLostMs", (v) => `${v} ms`);
     bindSlider("paramReleaseMs", "valReleaseMs", "releaseMs", (v) => `${v} ms`);
     bindSlider("paramLockAssist", "valLockAssist", "lockAssistNdc", (v) => v.toFixed(2));
-    bindSlider("paramSpring", "valSpring", "springStiffness", (v) => `${v}`);
     bindSlider("paramDepthGain", "valDepthGain", "depthGain", (v) => v.toFixed(1));
+    grabPanSelect.addEventListener("change", () => { config.grabPanMode = grabPanSelect.value; });
 
-    // --- 1. Three.js 脱出部屋シーン構築 ---
+    // --- 1. Three.js 3面脱出部屋シーン構築 ---
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x11151e);
-    scene.fog = new THREE.Fog(0x11151e, 8, 17);
+    scene.background = new THREE.Color(0x10141d);
+    scene.fog = new THREE.Fog(0x10141d, 7.5, 16);
 
-    const camera = new THREE.PerspectiveCamera(52, RENDER_WIDTH / RENDER_HEIGHT, 0.1, 40);
-    camera.position.set(0, 1.35, 6.2);
-    camera.lookAt(0, -0.25, -1.2);
-    camera.updateMatrixWorld();
+    const CAM_POS = new THREE.Vector3(0, 1.15, 2.35);
+    const camera = new THREE.PerspectiveCamera(56, RENDER_WIDTH / RENDER_HEIGHT, 0.1, 40);
+    camera.position.copy(CAM_POS);
 
     const renderer = new THREE.WebGLRenderer({
       canvas: threeCanvas,
@@ -562,41 +639,43 @@
     renderer.setPixelRatio(1);
     renderer.setSize(RENDER_WIDTH, RENDER_HEIGHT, false);
 
-    scene.add(new THREE.AmbientLight(0xdbeafe, 0.72));
-    const mainLight = new THREE.DirectionalLight(0xffffff, 1.15);
-    mainLight.position.set(2.5, 5.5, 4.0);
+    const ambientLight = new THREE.AmbientLight(0xcbd5e1, 0.58);
+    scene.add(ambientLight);
+    const mainLight = new THREE.DirectionalLight(0xffffff, 1.0);
+    mainLight.position.set(2.0, 5.2, 3.0);
     scene.add(mainLight);
-    const backAccent = new THREE.PointLight(0x38bdf8, 0.8, 9);
-    backAccent.position.set(0, 1.2, -2.8);
-    scene.add(backAccent);
+    const powerLight = new THREE.PointLight(0x38bdf8, 0.35, 11);
+    powerLight.position.set(0, 1.8, -1.0);
+    scene.add(powerLight);
 
-    const ROOM = { minX: -3.2, maxX: 3.2, floorY: -2.0, ceilY: 2.5, backZ: -4.0, frontZ: 2.3 };
+    // 部屋境界（カメラ中央寄りから左壁・正面壁・右壁が均等に見える設計）
+    const ROOM = { minX: -3.5, maxX: 3.5, floorY: -1.8, ceilY: 2.5, backZ: -3.8, frontZ: 2.6 };
 
     const floorMesh = new THREE.Mesh(
-      new THREE.PlaneGeometry(6.4, 6.4),
-      new THREE.MeshLambertMaterial({ color: 0x262c3a })
+      new THREE.PlaneGeometry(7.0, 6.4),
+      new THREE.MeshLambertMaterial({ color: 0x242a38 })
     );
     floorMesh.rotation.x = -Math.PI / 2;
-    floorMesh.position.set(0, ROOM.floorY, -0.8);
+    floorMesh.position.set(0, ROOM.floorY, -0.6);
     scene.add(floorMesh);
 
-    const grid = new THREE.GridHelper(6.4, 8, 0x475569, 0x1e2430);
-    grid.position.set(0, ROOM.floorY + 0.005, -0.8);
+    const grid = new THREE.GridHelper(6.8, 10, 0x475569, 0x1d2330);
+    grid.position.set(0, ROOM.floorY + 0.005, -0.6);
     scene.add(grid);
 
-    const wallMat = new THREE.MeshLambertMaterial({ color: 0x1e2533 });
-    const backWall = new THREE.Mesh(new THREE.PlaneGeometry(6.4, 4.5), wallMat);
-    backWall.position.set(0, 0.25, ROOM.backZ);
+    const wallMat = new THREE.MeshLambertMaterial({ color: 0x1c2331 });
+    const backWall = new THREE.Mesh(new THREE.PlaneGeometry(7.0, 4.3), wallMat);
+    backWall.position.set(0, 0.35, ROOM.backZ);
     scene.add(backWall);
 
-    const leftWall = new THREE.Mesh(new THREE.PlaneGeometry(6.4, 4.5), wallMat);
+    const leftWall = new THREE.Mesh(new THREE.PlaneGeometry(6.4, 4.3), wallMat);
     leftWall.rotation.y = Math.PI / 2;
-    leftWall.position.set(ROOM.minX, 0.25, -0.8);
+    leftWall.position.set(ROOM.minX, 0.35, -0.6);
     scene.add(leftWall);
 
-    const rightWall = new THREE.Mesh(new THREE.PlaneGeometry(6.4, 4.5), wallMat);
+    const rightWall = new THREE.Mesh(new THREE.PlaneGeometry(6.4, 4.3), wallMat);
     rightWall.rotation.y = -Math.PI / 2;
-    rightWall.position.set(ROOM.maxX, 0.25, -0.8);
+    rightWall.position.set(ROOM.maxX, 0.35, -0.6);
     scene.add(rightWall);
 
     const staticColliders = [];
@@ -606,13 +685,11 @@
         new THREE.MeshLambertMaterial({ color: colorHex })
       );
       mesh.position.set(x, y, z);
-      const edges = new THREE.LineSegments(
+      mesh.add(new THREE.LineSegments(
         new THREE.EdgesGeometry(mesh.geometry),
-        new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.18 })
-      );
-      mesh.add(edges);
+        new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.16 })
+      ));
       scene.add(mesh);
-
       staticColliders.push({
         minX: x - w * 0.5, maxX: x + w * 0.5,
         minY: y - h * 0.5, maxY: y + h * 0.5,
@@ -621,15 +698,190 @@
       return mesh;
     }
 
-    // 左手前の作業机（天板 Y = -0.75）
-    addStaticBox(-1.45, -1.375, 0.55, 2.1, 1.25, 1.7, 0x475569);
-    // 左奥の鍵台座（天板 Y = -0.85）
-    addStaticBox(-1.45, -1.425, -2.25, 1.5, 1.15, 1.4, 0x334155);
+    // --- 【右壁ギミック】連動壁ボタン（3連）＋ スライドレール（電源ブレーカー） ---
+    // 右壁面: x = +3.5
+    const rightPanelBg = new THREE.Mesh(
+      new THREE.BoxGeometry(0.08, 2.0, 2.6),
+      new THREE.MeshLambertMaterial({ color: 0x171d29 })
+    );
+    rightPanelBg.position.set(ROOM.maxX - 0.04, 0.25, -0.85);
+    scene.add(rightPanelBg);
 
-    // --- ギミック1: 圧力スイッチ ---
-    const SWITCH_POS = new THREE.Vector3(1.25, ROOM.floorY + 0.05, 0.45);
+    const wallButtons = [];
+    const btnZPositions = [-1.65, -1.15, -0.65];
+    for (let i = 0; i < 3; i++) {
+      const bz = btnZPositions[i];
+      const by = 0.55;
+      const frame = new THREE.Mesh(
+        new THREE.BoxGeometry(0.10, 0.38, 0.38),
+        new THREE.MeshLambertMaterial({ color: 0x334155 })
+      );
+      frame.position.set(ROOM.maxX - 0.08, by, bz);
+      scene.add(frame);
+
+      const capMat = new THREE.MeshLambertMaterial({ color: 0xef4444 });
+      const cap = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.28, 0.28), capMat);
+      cap.position.set(ROOM.maxX - 0.16, by, bz);
+      scene.add(cap);
+
+      wallButtons.push({
+        index: i,
+        pos: new THREE.Vector3(ROOM.maxX - 0.16, by, bz),
+        restX: ROOM.maxX - 0.16,
+        mesh: cap,
+        mat: capMat,
+        active: false,
+        pressTimer: 0
+      });
+    }
+
+    // スライドレール（右壁、z = 0.05, y = -0.35 .. +0.85）
+    const RAIL_X = ROOM.maxX - 0.18;
+    const RAIL_Z = 0.05;
+    const RAIL_MIN_Y = -0.35;
+    const RAIL_MAX_Y = 0.85;
+    const RAIL_DETENTS = [0.25, 0.55, 0.85];
+
+    const railTrack = new THREE.Mesh(
+      new THREE.BoxGeometry(0.08, 1.38, 0.16),
+      new THREE.MeshLambertMaterial({ color: 0x0f172a })
+    );
+    railTrack.position.set(ROOM.maxX - 0.10, (RAIL_MIN_Y + RAIL_MAX_Y) * 0.5, RAIL_Z);
+    scene.add(railTrack);
+
+    // レールの3箇所デテント目盛り
+    for (const dRatio of RAIL_DETENTS) {
+      const tick = new THREE.Mesh(
+        new THREE.BoxGeometry(0.09, 0.04, 0.26),
+        new THREE.MeshBasicMaterial({ color: 0x475569 })
+      );
+      tick.position.set(ROOM.maxX - 0.10, THREE.MathUtils.lerp(RAIL_MIN_Y, RAIL_MAX_Y, dRatio), RAIL_Z);
+      scene.add(tick);
+    }
+
+    const railKnobMat = new THREE.MeshLambertMaterial({ color: 0x64748b });
+    const railKnob = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.22, 0.34), railKnobMat);
+    railKnob.add(new THREE.LineSegments(
+      new THREE.EdgesGeometry(railKnob.geometry),
+      new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.4 })
+    ));
+    scene.add(railKnob);
+
+    const railState = {
+      id: "rail",
+      kind: "rail",
+      name: "電源スライドレール",
+      pos: new THREE.Vector3(RAIL_X, RAIL_MIN_Y, RAIL_Z),
+      progress: 0,
+      lastDetentIdx: -1,
+      unlocked: false,
+      completed: false
+    };
+    railKnob.position.copy(railState.pos);
+
+    // --- 【左壁ギミック】引き出し（鉄の重り格納）＋ クランクハンドル（シャッター開閉） ---
+    // 左壁面: x = -3.5
+    // キャビネット本体（天板 Y = -0.60, X = -3.5 .. -2.55, Z = -0.65 .. +0.55）
+    addStaticBox(-3.02, -1.20, -0.05, 0.96, 1.20, 1.20, 0x334155);
+
+    const DRAWER_CLOSED_X = -2.62;
+    const DRAWER_MAX_PULL = 0.85;
+    const drawerGroup = new THREE.Group();
+    const drawerBoxMat = new THREE.MeshLambertMaterial({ color: 0x475569 });
+    // 引き出しの底＋前板＋左右側板（上が空いて重りが見える箱）
+    const dBottom = new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.06, 0.96), drawerBoxMat);
+    dBottom.position.set(-0.34, -0.22, 0);
+    const dFront = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.50, 1.02), drawerBoxMat);
+    dFront.position.set(0.08, 0, 0);
+    const dSideL = new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.42, 0.06), drawerBoxMat);
+    dSideL.position.set(-0.34, -0.02, -0.47);
+    const dSideR = new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.42, 0.06), drawerBoxMat);
+    dSideR.position.set(-0.34, -0.02, 0.47);
+    const drawerHandleMat = new THREE.MeshLambertMaterial({ color: 0xef4444 });
+    const dHandle = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.12, 0.46), drawerHandleMat);
+    dHandle.position.set(0.18, 0.04, 0);
+    drawerGroup.add(dBottom, dFront, dSideL, dSideR, dHandle);
+    drawerGroup.position.set(DRAWER_CLOSED_X, -0.96, -0.05);
+    scene.add(drawerGroup);
+
+    const drawerState = {
+      id: "drawer",
+      kind: "drawer",
+      name: "キャビネットの引き出し",
+      pull: 0,
+      pos: new THREE.Vector3(DRAWER_CLOSED_X + 0.18, -0.92, -0.05),
+      unlocked: false,
+      opened: false,
+      hitStopper: false
+    };
+
+    // クランクハンドル（左壁、z = -1.35, y = 0.45）
+    const CRANK_CENTER = new THREE.Vector3(ROOM.minX + 0.12, 0.45, -1.35);
+    const crankMount = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.32, 0.36, 0.10, 16),
+      new THREE.MeshLambertMaterial({ color: 0x1e293b })
+    );
+    crankMount.rotation.z = Math.PI / 2;
+    crankMount.position.set(ROOM.minX + 0.05, CRANK_CENTER.y, CRANK_CENTER.z);
+    scene.add(crankMount);
+
+    const crankRingMat = new THREE.MeshBasicMaterial({ color: 0xef4444 });
+    const crankProgressRing = new THREE.Mesh(
+      new THREE.TorusGeometry(0.46, 0.03, 6, 24),
+      crankRingMat
+    );
+    crankProgressRing.rotation.y = Math.PI / 2;
+    crankProgressRing.position.set(ROOM.minX + 0.09, CRANK_CENTER.y, CRANK_CENTER.z);
+    scene.add(crankProgressRing);
+
+    const crankPivot = new THREE.Group();
+    crankPivot.position.copy(CRANK_CENTER);
+    const crankArm = new THREE.Mesh(
+      new THREE.BoxGeometry(0.08, 0.48, 0.10),
+      new THREE.MeshLambertMaterial({ color: 0x94a3b8 })
+    );
+    crankArm.position.set(0.06, 0.22, 0);
+    const crankKnobMat = new THREE.MeshLambertMaterial({ color: 0x64748b });
+    const crankKnob = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 0.26, 12), crankKnobMat);
+    crankKnob.rotation.z = Math.PI / 2;
+    crankKnob.position.set(0.20, 0.44, 0);
+    crankPivot.add(crankArm, crankKnob);
+    scene.add(crankPivot);
+
+    const CRANK_RADIUS = 0.44;
+    const CRANK_TARGET_RAD = Math.PI * 4; // 2回転（720°）で開放
+    const crankState = {
+      id: "crank",
+      kind: "crank",
+      name: "シャッタークランク",
+      angle: 0,
+      totalTurnRad: 0,
+      lastInputAngle: null,
+      lastRatchetStep: 0,
+      pos: new THREE.Vector3(CRANK_CENTER.x + 0.20, CRANK_CENTER.y + CRANK_RADIUS, CRANK_CENTER.z),
+      unlocked: false,
+      completed: false
+    };
+
+    // --- 【正面ギミック】圧力スイッチ・鍵台座＋バリア・シャッター・脱出扉・鍵穴 ---
+    // 鍵台座（左奥）
+    addStaticBox(-1.45, -1.25, -2.65, 1.35, 1.10, 1.25, 0x334155);
+
+    const barrierMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(1.05, 1.0, 1.05),
+      new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.25 })
+    );
+    barrierMesh.add(new THREE.LineSegments(
+      new THREE.EdgesGeometry(barrierMesh.geometry),
+      new THREE.LineBasicMaterial({ color: 0x7dd3fc })
+    ));
+    barrierMesh.position.set(-1.45, -0.2, -2.65);
+    scene.add(barrierMesh);
+
+    // 床中央右寄りの圧力スイッチ
+    const SWITCH_POS = new THREE.Vector3(0.45, ROOM.floorY + 0.05, -1.55);
     const switchBase = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.72, 0.8, 0.08, 16),
+      new THREE.CylinderGeometry(0.68, 0.76, 0.08, 16),
       new THREE.MeshLambertMaterial({ color: 0x334155 })
     );
     switchBase.position.set(SWITCH_POS.x, ROOM.floorY + 0.04, SWITCH_POS.z);
@@ -637,39 +889,27 @@
 
     const switchPlateMat = new THREE.MeshLambertMaterial({ color: 0xef4444 });
     const switchPlate = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.6, 0.6, 0.08, 16),
+      new THREE.CylinderGeometry(0.56, 0.56, 0.08, 16),
       switchPlateMat
     );
     switchPlate.position.set(SWITCH_POS.x, ROOM.floorY + 0.1, SWITCH_POS.z);
     scene.add(switchPlate);
 
-    // --- ギミック1の報酬: エネルギーバリア ---
-    const barrierMesh = new THREE.Mesh(
-      new THREE.BoxGeometry(1.15, 1.1, 1.15),
-      new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.25 })
-    );
-    barrierMesh.add(new THREE.LineSegments(
-      new THREE.EdgesGeometry(barrierMesh.geometry),
-      new THREE.LineBasicMaterial({ color: 0x7dd3fc })
-    ));
-    barrierMesh.position.set(-1.45, -0.3, -2.25);
-    scene.add(barrierMesh);
-
-    // --- ギミック2: 脱出扉と鍵穴 ---
-    const DOOR_CLOSED_X = 1.15;
-    const DOOR_OPEN_X = 2.65;
+    // 脱出扉と鍵穴＋シャッター（正面奥）
+    const DOOR_CLOSED_X = 1.20;
+    const DOOR_OPEN_X = 2.75;
     const doorMesh = new THREE.Mesh(
-      new THREE.BoxGeometry(1.8, 2.9, 0.16),
+      new THREE.BoxGeometry(1.75, 2.8, 0.14),
       new THREE.MeshLambertMaterial({ color: 0x3b4252 })
     );
     doorMesh.add(new THREE.LineSegments(
       new THREE.EdgesGeometry(doorMesh.geometry),
       new THREE.LineBasicMaterial({ color: 0x94a3b8 })
     ));
-    doorMesh.position.set(DOOR_CLOSED_X, -0.55, ROOM.backZ + 0.09);
+    doorMesh.position.set(DOOR_CLOSED_X, -0.40, ROOM.backZ + 0.08);
     scene.add(doorMesh);
 
-    const KEYHOLE_POS = new THREE.Vector3(-0.05, -0.35, ROOM.backZ + 0.14);
+    const KEYHOLE_POS = new THREE.Vector3(-0.05, -0.25, ROOM.backZ + 0.14);
     const keyholeBase = new THREE.Mesh(
       new THREE.BoxGeometry(0.46, 0.56, 0.12),
       new THREE.MeshLambertMaterial({ color: 0x1e293b })
@@ -685,12 +925,23 @@
     keyholeRing.position.set(KEYHOLE_POS.x, KEYHOLE_POS.y, KEYHOLE_POS.z + 0.07);
     scene.add(keyholeRing);
 
-    // --- 2. 動的物理オブジェクト（鉄の重り・黄金の鍵） ---
-    const shadowGeo = new THREE.CircleGeometry(0.42, 14);
-    const shadowMat = new THREE.MeshBasicMaterial({
-      color: 0x000000, transparent: true, opacity: 0.48
-    });
+    // 鍵穴と扉を覆うシャッター（クランクで上へ巻き上がる）
+    const SHUTTER_CLOSED_Y = -0.35;
+    const SHUTTER_OPEN_Y = 2.15;
+    const shutterMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(2.65, 2.9, 0.10),
+      new THREE.MeshLambertMaterial({ color: 0x475569 })
+    );
+    shutterMesh.add(new THREE.LineSegments(
+      new THREE.EdgesGeometry(shutterMesh.geometry),
+      new THREE.LineBasicMaterial({ color: 0xf59e0b, transparent: true, opacity: 0.45 })
+    ));
+    shutterMesh.position.set(0.85, SHUTTER_CLOSED_Y, ROOM.backZ + 0.26);
+    scene.add(shutterMesh);
 
+    // --- 2. 動的物理オブジェクト（鉄の重り・黄金の鍵） ---
+    const shadowGeo = new THREE.CircleGeometry(0.40, 14);
+    const shadowMat = new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.46 });
     function createDropShadow() {
       const s = new THREE.Mesh(shadowGeo, shadowMat);
       s.rotation.x = -Math.PI / 2;
@@ -699,7 +950,7 @@
     }
 
     const weightMat = new THREE.MeshLambertMaterial({ color: 0x94a3b8 });
-    const weightMesh = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.62, 0.62), weightMat);
+    const weightMesh = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.54, 0.54), weightMat);
     weightMesh.add(new THREE.LineSegments(
       new THREE.EdgesGeometry(weightMesh.geometry),
       new THREE.LineBasicMaterial({ color: 0xf8fafc, transparent: true, opacity: 0.45 })
@@ -720,33 +971,40 @@
     const bodies = [
       {
         id: "weight",
+        kind: "body",
         name: "鉄の重り",
         mesh: weightMesh,
         shadow: createDropShadow(),
-        pos: new THREE.Vector3(-1.45, -0.44, 0.55),
+        pos: new THREE.Vector3(DRAWER_CLOSED_X - 0.30, -0.82, -0.05),
         vel: new THREE.Vector3(),
-        initPos: new THREE.Vector3(-1.45, -0.44, 0.55),
-        half: new THREE.Vector3(0.31, 0.31, 0.31),
-        mass: 2.4,
+        initPos: new THREE.Vector3(DRAWER_CLOSED_X - 0.30, -0.82, -0.05),
+        half: new THREE.Vector3(0.27, 0.27, 0.27),
+        mass: 2.3,
         damping: 8.5,
-        locked: false,
+        inDrawer: true,
+        locked: true,
         lastThudTime: 0
       },
       {
         id: "key",
+        kind: "body",
         name: "黄金の鍵",
         mesh: keyGroup,
         shadow: createDropShadow(),
-        pos: new THREE.Vector3(-1.45, -0.62, -2.25),
+        pos: new THREE.Vector3(-1.45, -0.45, -2.65),
         vel: new THREE.Vector3(),
-        initPos: new THREE.Vector3(-1.45, -0.62, -2.25),
+        initPos: new THREE.Vector3(-1.45, -0.45, -2.65),
         half: new THREE.Vector3(0.22, 0.22, 0.34),
         mass: 1.0,
         damping: 10.5,
+        inDrawer: false,
         locked: true,
         lastThudTime: 0
       }
     ];
+
+    // ロックオン対象リスト（動的オブジェクト＋拘束ギミックハンドル）
+    const lockableTargets = [bodies[0], bodies[1], drawerState, crankState, railState];
 
     // --- 3. ハンドカーソル・ロックオンリング・予告線／念動力ビーム ---
     const cursorMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8, wireframe: true });
@@ -755,7 +1013,7 @@
     scene.add(cursorMesh);
 
     const lockRingMesh = new THREE.Mesh(
-      new THREE.TorusGeometry(0.46, 0.025, 6, 20),
+      new THREE.TorusGeometry(0.42, 0.025, 6, 20),
       new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.85 })
     );
     lockRingMesh.visible = false;
@@ -764,9 +1022,7 @@
     const tetherGeo = new THREE.BufferGeometry().setFromPoints([
       new THREE.Vector3(), new THREE.Vector3()
     ]);
-    const tetherMat = new THREE.LineBasicMaterial({
-      color: 0x38bdf8, transparent: true, opacity: 0.7
-    });
+    const tetherMat = new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.7 });
     const tetherLine = new THREE.Line(tetherGeo, tetherMat);
     tetherLine.visible = false;
     scene.add(tetherLine);
@@ -775,7 +1031,17 @@
     cursorShadow.scale.setScalar(0.55);
     cursorShadow.visible = false;
 
-    // --- 4. ゲーム状態管理 ---
+    // --- 4. ゲーム＆カメラパン状態管理 ---
+    let cameraYaw = 0;       // Three.js Y軸回転: 0=正面, +60°=左壁, -60°=右壁
+    let latestNormX = 0;     // -1(左端) .. 0(中央) .. +1(右端)
+    let latestLocalY = 0;
+    let latestDepthDist = 3.45;
+    let panZoneEnterTime = null;
+    let panZoneDir = 0;      // -1(左パン), 0(中央), +1(右パン)
+
+    let buttonsDone = false;
+    let powerRestored = false;
+    let shutterOpen = false;
     let switchActivated = false;
     let doorUnlocked = false;
     let doorProgress = 0;
@@ -783,38 +1049,134 @@
     let gameStartTime = 0;
     let gameCleared = false;
 
-    let grabbedBody = null;
-    let hoveredBody = null;
+    let grabbedTarget = null;
+    let hoveredTarget = null;
     let isHandClosed = false;
     let hasDetectedHand = false;
     let handLostStartTime = null;
     let releaseStartTime = null;
 
-    const handPos = new THREE.Vector3(0, 0, -0.5);
+    const handWorldPos = new THREE.Vector3(0, 0, -1.0);
+    const camForward = new THREE.Vector3(0, 0, -1);
+    const camRight = new THREE.Vector3(1, 0, 0);
+    const tmpLookTarget = new THREE.Vector3();
     const tmpTargetAnchor = new THREE.Vector3();
     const tmpForce = new THREE.Vector3();
     const tmpCursorNdc = new THREE.Vector3();
-    const tmpBodyNdc = new THREE.Vector3();
+    const tmpTargetNdc = new THREE.Vector3();
+
+    function updateCameraPose() {
+      const sinY = Math.sin(cameraYaw);
+      const cosY = Math.cos(cameraYaw);
+      camForward.set(-sinY, 0, -cosY);
+      camRight.set(cosY, 0, -sinY);
+
+      tmpLookTarget.set(
+        CAM_POS.x + camForward.x * 5.0,
+        CAM_POS.y - 0.92,
+        CAM_POS.z + camForward.z * 5.0
+      );
+      camera.position.copy(CAM_POS);
+      camera.lookAt(tmpLookTarget);
+      camera.updateMatrixWorld();
+    }
+
+    function computeWorldHandFromLocal(out) {
+      const scaleByDepth = latestDepthDist / 3.45;
+      const lx = latestNormX * 2.55 * scaleByDepth;
+      const ly = latestLocalY * scaleByDepth;
+
+      out.set(
+        THREE.MathUtils.clamp(CAM_POS.x + camRight.x * lx + camForward.x * latestDepthDist, ROOM.minX + 0.14, ROOM.maxX - 0.14),
+        THREE.MathUtils.clamp(0.08 + ly, ROOM.floorY + 0.14, ROOM.ceilY - 0.14),
+        THREE.MathUtils.clamp(CAM_POS.z + camRight.z * lx + camForward.z * latestDepthDist, ROOM.backZ + 0.14, ROOM.frontZ - 0.14)
+      );
+      return out;
+    }
+
+    function updateMissionUI() {
+      stepTexts[0].classList.toggle("done", powerRestored);
+      stepTexts[1].classList.toggle("done", drawerState.opened && shutterOpen);
+      stepTexts[2].classList.toggle("done", switchActivated);
+      stepTexts[3].classList.toggle("done", doorUnlocked);
+
+      if (doorUnlocked) {
+        missionBadge.textContent = "CLEAR! 扉が開いた！";
+      } else if (!buttonsDone) {
+        const count = wallButtons.filter((b) => b.active).length;
+        missionBadge.textContent = `STEP 1: 右壁へパンし、壁ボタンをパーで押せ (${count}/3)`;
+      } else if (!powerRestored) {
+        missionBadge.textContent = "STEP 1: 右壁のスライドレールを掴んで一番上まで上げろ！";
+      } else if (!drawerState.opened) {
+        missionBadge.textContent = "STEP 2: 左壁へパンし、引き出しを手前に引いて重りを取り出せ";
+      } else if (!shutterOpen) {
+        const pct = Math.round((crankState.totalTurnRad / CRANK_TARGET_RAD) * 100);
+        missionBadge.textContent = `STEP 2: 左壁のクランクを2回転回してシャッターを開けろ (${pct}%)`;
+      } else if (!switchActivated) {
+        missionBadge.textContent = "STEP 3: 鉄の重りを正面床の赤いスイッチに載せろ";
+      } else {
+        missionBadge.textContent = "STEP 4: 黄金の鍵を掴み、正面奥の鍵穴に差し込め！";
+      }
+    }
 
     function resetGame() {
-      for (const b of bodies) {
-        b.pos.copy(b.initPos);
-        b.vel.set(0, 0, 0);
-        b.mesh.rotation.set(0, 0, 0);
-        b.lastThudTime = 0;
-      }
-      bodies[1].locked = true;
+      cameraYaw = 0;
+      updateCameraPose();
+      panZoneEnterTime = null;
+      panZoneDir = 0;
+
+      buttonsDone = false;
+      powerRestored = false;
+      shutterOpen = false;
       switchActivated = false;
       doorUnlocked = false;
       doorProgress = 0;
       keyInsertProgress = 0;
       gameCleared = false;
-      grabbedBody = null;
-      hoveredBody = null;
+      grabbedTarget = null;
+      hoveredTarget = null;
       handLostStartTime = null;
       releaseStartTime = null;
       gameStartTime = performance.now();
 
+      ambientLight.intensity = 0.58;
+      powerLight.intensity = 0.35;
+
+      for (const btn of wallButtons) {
+        btn.active = false;
+        btn.pressTimer = 0;
+        btn.mesh.position.x = btn.restX;
+        btn.mat.color.setHex(0xef4444);
+      }
+
+      railState.progress = 0;
+      railState.lastDetentIdx = -1;
+      railState.unlocked = false;
+      railState.completed = false;
+      railState.pos.set(RAIL_X, RAIL_MIN_Y, RAIL_Z);
+      railKnob.position.copy(railState.pos);
+      railKnobMat.color.setHex(0x64748b);
+
+      drawerState.pull = 0;
+      drawerState.unlocked = false;
+      drawerState.opened = false;
+      drawerState.hitStopper = false;
+      drawerGroup.position.x = DRAWER_CLOSED_X;
+      drawerState.pos.set(DRAWER_CLOSED_X + 0.18, -0.92, -0.05);
+      drawerHandleMat.color.setHex(0xef4444);
+
+      crankState.angle = 0;
+      crankState.totalTurnRad = 0;
+      crankState.lastInputAngle = null;
+      crankState.lastRatchetStep = 0;
+      crankState.unlocked = false;
+      crankState.completed = false;
+      crankPivot.rotation.x = 0;
+      crankState.pos.set(CRANK_CENTER.x + 0.20, CRANK_CENTER.y + CRANK_RADIUS, CRANK_CENTER.z);
+      crankKnobMat.color.setHex(0x64748b);
+      crankRingMat.color.setHex(0xef4444);
+
+      shutterMesh.position.y = SHUTTER_CLOSED_Y;
       switchPlate.position.y = ROOM.floorY + 0.1;
       switchPlateMat.color.setHex(0xef4444);
       barrierMesh.visible = true;
@@ -823,7 +1185,19 @@
       keyholeRing.scale.setScalar(1.0);
       lockRingMesh.visible = false;
       clearOverlay.classList.remove("visible");
-      missionBadge.textContent = "STEP 1: 鉄の重りを赤いスイッチに載せろ";
+
+      for (const b of bodies) {
+        b.pos.copy(b.initPos);
+        b.vel.set(0, 0, 0);
+        b.mesh.rotation.set(0, 0, 0);
+        b.lastThudTime = 0;
+        b.locked = true;
+      }
+      bodies[0].inDrawer = true;
+      bodies[0].mesh.position.copy(bodies[0].pos);
+      bodies[1].mesh.position.copy(bodies[1].pos);
+
+      updateMissionUI();
     }
 
     function startCalibration() {
@@ -833,30 +1207,79 @@
       calib.sumX = 0;
       calib.sumY = 0;
       calib.sumPalm = 0;
-      grabbedBody = null;
-      hoveredBody = null;
+      grabbedTarget = null;
+      hoveredTarget = null;
       releaseStartTime = null;
       calibBarFill.style.width = "0%";
       calibDesc.textContent = "肘を机に置いた楽な姿勢で、手のひらをカメラへ1秒かざしてください";
       calibBanner.classList.add("visible");
     }
 
+    centerCamBtn.addEventListener("click", () => {
+      cameraYaw = 0;
+      updateCameraPose();
+    });
     resetGameBtn.addEventListener("click", resetGame);
     replayBtn.addEventListener("click", resetGame);
-    calibBtn.addEventListener("click", () => {
-      sfx.unlock();
-      startCalibration();
-    });
+    calibBtn.addEventListener("click", () => { sfx.unlock(); startCalibration(); });
 
-    // --- 5. カスタム物理ステップ（GCゼロ・AABB衝突＋そっと置き＋着地効果音） ---
+    // --- 5. カメラパン更新（パー限定・二次カーブ加速・180msディレイ） ---
+    function updateCameraPan(dt, nowMs) {
+      const canPanOpen = hasDetectedHand && !calib.active && !isHandClosed && !grabbedTarget;
+      const canPanGrab = hasDetectedHand && !calib.active && grabbedTarget && grabbedTarget.kind === "body" && config.grabPanMode === "slow30";
+
+      let leftClass = "pan-indicator";
+      let rightClass = "pan-indicator";
+
+      if (canPanOpen || canPanGrab) {
+        const absX = Math.abs(latestNormX);
+        const dir = absX > config.panDeadzone ? Math.sign(latestNormX) : 0; // -1=左, +1=右
+
+        if (dir !== 0) {
+          if (panZoneDir !== dir) {
+            panZoneDir = dir;
+            panZoneEnterTime = nowMs;
+          }
+          const dwell = nowMs - panZoneEnterTime;
+          const atLimit = (dir < 0 && cameraYaw >= MAX_YAW_RAD - 0.005) || (dir > 0 && cameraYaw <= -MAX_YAW_RAD + 0.005);
+
+          if (atLimit) {
+            if (dir < 0) leftClass += " limit"; else rightClass += " limit";
+          } else if (dwell < PAN_DELAY_MS) {
+            if (dir < 0) leftClass += " priming"; else rightClass += " priming";
+          } else {
+            const u = THREE.MathUtils.clamp((absX - config.panDeadzone) / (1 - config.panDeadzone), 0, 1);
+            const speedMul = canPanGrab ? 0.30 : 1.0;
+            const degPerSec = config.panMaxDegPerSec * u * u * speedMul;
+            // 右へパン(dir=+1)するとThree.jsのY軸回転はマイナス方向
+            cameraYaw = THREE.MathUtils.clamp(
+              cameraYaw - dir * THREE.MathUtils.degToRad(degPerSec) * dt,
+              -MAX_YAW_RAD,
+              MAX_YAW_RAD
+            );
+            updateCameraPose();
+            if (dir < 0) leftClass += " active"; else rightClass += " active";
+          }
+        } else {
+          panZoneDir = 0;
+          panZoneEnterTime = null;
+        }
+      } else {
+        panZoneDir = 0;
+        panZoneEnterTime = null;
+      }
+
+      if (panLeftInd.className !== leftClass) panLeftInd.className = leftClass;
+      if (panRightInd.className !== rightClass) panRightInd.className = rightClass;
+    }
+
+    // --- 6. カスタム物理＆全ギミックステップ ---
     function getSupportY(x, z, bottomY) {
       let highest = ROOM.floorY;
       for (let i = 0; i < staticColliders.length; i++) {
         const box = staticColliders[i];
         if (x >= box.minX && x <= box.maxX && z >= box.minZ && z <= box.maxZ) {
-          if (box.maxY <= bottomY + 0.15 && box.maxY > highest) {
-            highest = box.maxY;
-          }
+          if (box.maxY <= bottomY + 0.15 && box.maxY > highest) highest = box.maxY;
         }
       }
       return highest;
@@ -883,9 +1306,9 @@
         if (b.vel.y > 0) { maxImpact = Math.max(maxImpact, b.vel.y); b.vel.y *= -0.2; }
       }
 
-      const frontWallZ = doorUnlocked ? ROOM.backZ : (ROOM.backZ + 0.18);
-      if (b.pos.z - b.half.z < frontWallZ) {
-        b.pos.z = frontWallZ + b.half.z;
+      const backLimit = doorUnlocked ? ROOM.backZ : (ROOM.backZ + 0.18);
+      if (b.pos.z - b.half.z < backLimit) {
+        b.pos.z = backLimit + b.half.z;
         if (b.vel.z < 0) { maxImpact = Math.max(maxImpact, -b.vel.z); b.vel.z *= -0.25; }
       } else if (b.pos.z + b.half.z > ROOM.frontZ) {
         b.pos.z = ROOM.frontZ - b.half.z;
@@ -925,17 +1348,188 @@
         b.vel.x *= 0.80;
         b.vel.z *= 0.80;
       }
-
       if (maxImpact > 1.7 && (nowMs - b.lastThudTime) > 150) {
         b.lastThudTime = nowMs;
         sfx.playThud(maxImpact, b.mass);
       }
     }
 
-    function stepPhysics(dt, nowMs) {
+    function stepGimmicksAndPhysics(dt, nowMs) {
+      // --- A. 右壁: 連動壁ボタン（パー押し当て・0.20秒維持） ---
+      if (!buttonsDone && hasDetectedHand && !calib.active && !isHandClosed && !grabbedTarget) {
+        tmpCursorNdc.copy(cursorMesh.position).project(camera);
+        let allOn = true;
+        for (let i = 0; i < wallButtons.length; i++) {
+          const btn = wallButtons[i];
+          if (btn.active) continue;
+          allOn = false;
+
+          const dist3d = cursorMesh.position.distanceTo(btn.pos);
+          tmpTargetNdc.copy(btn.pos).project(camera);
+          const screenDist = Math.hypot(tmpCursorNdc.x - tmpTargetNdc.x, tmpCursorNdc.y - tmpTargetNdc.y);
+          // 3D接触または右壁方向を向いて視線重なり＋壁付近で押下判定
+          const touching = dist3d < 0.58 || (cameraYaw < -0.25 && screenDist < 0.16 && cursorMesh.position.x > 1.8);
+
+          if (touching) {
+            btn.pressTimer += dt;
+            btn.mesh.position.x = btn.restX + 0.06;
+            btn.mat.color.setHex(0xfacc15);
+            if (btn.pressTimer >= 0.20) {
+              btn.active = true;
+              btn.mesh.position.x = btn.restX + 0.05;
+              btn.mat.color.setHex(0x22c55e);
+              sfx.playButton(i);
+              updateMissionUI();
+            }
+          } else {
+            btn.pressTimer = Math.max(0, btn.pressTimer - dt * 2.5);
+            btn.mesh.position.x = btn.restX;
+            btn.mat.color.setHex(0xef4444);
+          }
+        }
+
+        if (!buttonsDone && wallButtons.every((b) => b.active)) {
+          buttonsDone = true;
+          railState.unlocked = true;
+          railKnobMat.color.setHex(0x38bdf8);
+          updateMissionUI();
+        }
+      }
+
+      // --- B. 右壁: スライドレール（壁法線X固定・Y軸1軸＋デテント吸着） ---
+      if (grabbedTarget === railState && railState.unlocked && !railState.completed) {
+        const rawProgress = THREE.MathUtils.clamp(
+          (cursorMesh.position.y - RAIL_MIN_Y) / (RAIL_MAX_Y - RAIL_MIN_Y), 0, 1
+        );
+        // デテント近傍では軽く吸着
+        let targetProgress = rawProgress;
+        for (let i = 0; i < RAIL_DETENTS.length; i++) {
+          if (Math.abs(rawProgress - RAIL_DETENTS[i]) < 0.05) {
+            targetProgress = THREE.MathUtils.lerp(rawProgress, RAIL_DETENTS[i], 0.45);
+            if (railState.lastDetentIdx !== i) {
+              railState.lastDetentIdx = i;
+              sfx.playDetent(i);
+            }
+            break;
+          }
+        }
+        railState.progress = THREE.MathUtils.lerp(railState.progress, targetProgress, 0.35);
+        railState.pos.y = THREE.MathUtils.lerp(RAIL_MIN_Y, RAIL_MAX_Y, railState.progress);
+        railKnob.position.copy(railState.pos);
+
+        if (railState.progress >= 0.95) {
+          railState.progress = 1.0;
+          railState.pos.y = RAIL_MAX_Y;
+          railKnob.position.copy(railState.pos);
+          railState.completed = true;
+          powerRestored = true;
+          grabbedTarget = null;
+
+          // 通電演出＆左壁ギミック解錠
+          ambientLight.intensity = 0.78;
+          powerLight.intensity = 0.95;
+          railKnobMat.color.setHex(0x22c55e);
+          drawerState.unlocked = true;
+          drawerHandleMat.color.setHex(0x38bdf8);
+          crankState.unlocked = true;
+          crankKnobMat.color.setHex(0x38bdf8);
+          crankRingMat.color.setHex(0x38bdf8);
+          sfx.playPowerOn();
+          updateMissionUI();
+        }
+      }
+
+      // --- C. 左壁: 引き出し（X軸1軸スライド・手前引きで鉄の重りを露出） ---
+      if (grabbedTarget === drawerState && drawerState.unlocked) {
+        const desiredPull = THREE.MathUtils.clamp(
+          cursorMesh.position.x - (DRAWER_CLOSED_X + 0.18), 0, DRAWER_MAX_PULL
+        );
+        drawerState.pull = THREE.MathUtils.lerp(drawerState.pull, desiredPull, 0.32);
+        drawerGroup.position.x = DRAWER_CLOSED_X + drawerState.pull;
+        drawerState.pos.set(drawerGroup.position.x + 0.18, -0.92, -0.05);
+
+        if (drawerState.pull >= DRAWER_MAX_PULL * 0.78 && !drawerState.opened) {
+          drawerState.opened = true;
+          bodies[0].locked = false; // 鉄の重りを掴めるように解禁
+          drawerHandleMat.color.setHex(0x22c55e);
+          updateMissionUI();
+        }
+        if (drawerState.pull >= DRAWER_MAX_PULL * 0.96 && !drawerState.hitStopper) {
+          drawerState.hitStopper = true;
+          sfx.playStopper();
+        } else if (drawerState.pull < DRAWER_MAX_PULL * 0.85) {
+          drawerState.hitStopper = false;
+        }
+      }
+
+      // --- D. 左壁: クランクハンドル（YZ平面への射影・公転運動で2回転） ---
+      if (grabbedTarget === crankState && crankState.unlocked && !crankState.completed) {
+        const dy = cursorMesh.position.y - CRANK_CENTER.y;
+        const dz = cursorMesh.position.z - CRANK_CENTER.z;
+        const r = Math.hypot(dy, dz);
+        if (r > 0.14) {
+          const inputAng = Math.atan2(dz, dy); // +Yが0、YZ平面の角度
+          if (crankState.lastInputAngle !== null) {
+            let delta = inputAng - crankState.lastInputAngle;
+            if (delta > Math.PI) delta -= Math.PI * 2;
+            if (delta < -Math.PI) delta += Math.PI * 2;
+            // 極端なジャンプをクランプして安定化
+            delta = THREE.MathUtils.clamp(delta, -0.65, 0.65);
+
+            crankState.angle += delta;
+            crankState.totalTurnRad = Math.min(CRANK_TARGET_RAD, crankState.totalTurnRad + Math.abs(delta));
+            crankPivot.rotation.x = crankState.angle;
+            crankState.pos.set(
+              CRANK_CENTER.x + 0.20,
+              CRANK_CENTER.y + Math.cos(crankState.angle) * CRANK_RADIUS,
+              CRANK_CENTER.z + Math.sin(crankState.angle) * CRANK_RADIUS
+            );
+
+            // 30°（π/6）ごとにラチェット音
+            const ratchetStep = Math.floor(crankState.totalTurnRad / (Math.PI / 6));
+            if (ratchetStep > crankState.lastRatchetStep) {
+              crankState.lastRatchetStep = ratchetStep;
+              sfx.playRatchet(crankState.totalTurnRad / CRANK_TARGET_RAD);
+              updateMissionUI();
+            }
+
+            // クランク進捗に合わせて正面のシャッターがリアルタイムに巻き上がる
+            const ratio = crankState.totalTurnRad / CRANK_TARGET_RAD;
+            shutterMesh.position.y = THREE.MathUtils.lerp(SHUTTER_CLOSED_Y, SHUTTER_OPEN_Y, ratio);
+
+            if (ratio >= 1.0) {
+              crankState.completed = true;
+              shutterOpen = true;
+              grabbedTarget = null;
+              crankKnobMat.color.setHex(0x22c55e);
+              crankRingMat.color.setHex(0x22c55e);
+              sfx.playShutterOpen();
+              updateMissionUI();
+            }
+          }
+          crankState.lastInputAngle = inputAng;
+        }
+      } else {
+        crankState.lastInputAngle = null;
+      }
+
+      // --- E. 動的物理オブジェクト（鉄の重り・黄金の鍵） ---
       for (let i = 0; i < bodies.length; i++) {
         const b = bodies[i];
-        const isGrabbed = (grabbedBody === b);
+        const isGrabbed = (grabbedTarget === b);
+
+        // 引き出し内にある間は引き出しと一緒にスライド
+        if (b.inDrawer) {
+          if (isGrabbed) {
+            b.inDrawer = false;
+          } else {
+            b.pos.set(drawerGroup.position.x - 0.30, -0.82, -0.05);
+            b.vel.set(0, 0, 0);
+            b.mesh.position.copy(b.pos);
+            b.shadow.visible = false;
+            continue;
+          }
+        }
 
         if (doorUnlocked && b.id === "key") {
           b.pos.set(KEYHOLE_POS.x, KEYHOLE_POS.y, KEYHOLE_POS.z + 0.16);
@@ -948,22 +1542,18 @@
 
         if (isGrabbed) {
           const isSoftDropPreparing = (!isHandClosed && releaseStartTime !== null);
-
           if (!hasDetectedHand && handLostStartTime !== null) {
-            // ハンドロスト猶予中: 空中ホバリング静止
             b.vel.multiplyScalar(0.75);
           } else if (isSoftDropPreparing) {
-            // 快適化③: そっと置き準備（手が開き始めたら水平慣性をブレーキして真下へ落とす準備）
             b.vel.x *= 0.62;
             b.vel.z *= 0.62;
             b.vel.y *= 0.78;
           } else {
             tmpTargetAnchor.copy(cursorMesh.position);
-
-            if (b.id === "key" && switchActivated) {
+            if (b.id === "key" && switchActivated && shutterOpen) {
               const distToHole = tmpTargetAnchor.distanceTo(KEYHOLE_POS);
-              if (distToHole < 1.2) {
-                const pull = THREE.MathUtils.clamp(1 - distToHole / 1.2, 0, 1);
+              if (distToHole < 1.25) {
+                const pull = THREE.MathUtils.clamp(1 - distToHole / 1.25, 0, 1);
                 tmpTargetAnchor.lerp(
                   tmpForce.set(KEYHOLE_POS.x, KEYHOLE_POS.y, KEYHOLE_POS.z + 0.22),
                   0.45 + pull * 0.45
@@ -975,11 +1565,9 @@
                 keyholeRing.scale.setScalar(1.0);
               }
             }
-
             const ax = (tmpTargetAnchor.x - b.pos.x) * (config.springStiffness / b.mass) - b.vel.x * b.damping;
             const ay = (tmpTargetAnchor.y - b.pos.y) * (config.springStiffness / b.mass) - b.vel.y * b.damping - 2.6;
             const az = (tmpTargetAnchor.z - b.pos.z) * (config.springStiffness / b.mass) - b.vel.z * b.damping;
-
             b.vel.x += ax * dt;
             b.vel.y += ay * dt;
             b.vel.z += az * dt;
@@ -997,15 +1585,15 @@
         const heightAbove = Math.max(0, (b.pos.y - b.half.y) - groundY);
         b.shadow.visible = true;
         b.shadow.position.set(b.pos.x, groundY + 0.01, b.pos.z);
-        const shadowScale = THREE.MathUtils.clamp(1.0 - heightAbove * 0.22, 0.35, 1.0);
-        b.shadow.scale.setScalar(shadowScale * (b.id === "weight" ? 1.0 : 0.72));
+        const sScale = THREE.MathUtils.clamp(1.0 - heightAbove * 0.22, 0.35, 1.0);
+        b.shadow.scale.setScalar(sScale * (b.id === "weight" ? 0.95 : 0.72));
       }
 
-      // ギミック1: 圧力スイッチ判定
+      // --- F. 正面ギミック1: 圧力スイッチ判定 ---
       const weight = bodies[0];
       const dxSw = weight.pos.x - SWITCH_POS.x;
       const dzSw = weight.pos.z - SWITCH_POS.z;
-      const onSwitch = (dxSw * dxSw + dzSw * dzSw) < 0.74 * 0.74 && weight.pos.y < ROOM.floorY + 0.58;
+      const onSwitch = !weight.inDrawer && (dxSw * dxSw + dzSw * dzSw) < 0.74 * 0.74 && weight.pos.y < ROOM.floorY + 0.56;
 
       if (onSwitch && !switchActivated) {
         switchActivated = true;
@@ -1014,31 +1602,28 @@
         switchPlateMat.color.setHex(0x22c55e);
         barrierMesh.visible = false;
         sfx.playSwitch(true);
-        if (!doorUnlocked) {
-          missionBadge.textContent = "STEP 2: 黄金の鍵を掴み、奥の鍵穴に差し込め！";
-        }
+        updateMissionUI();
       } else if (!onSwitch && switchActivated && !doorUnlocked) {
         switchActivated = false;
         bodies[1].locked = true;
-        if (grabbedBody === bodies[1]) grabbedBody = null;
+        if (grabbedTarget === bodies[1]) grabbedTarget = null;
         switchPlate.position.y = ROOM.floorY + 0.1;
         switchPlateMat.color.setHex(0xef4444);
         barrierMesh.visible = true;
         sfx.playSwitch(false);
-        missionBadge.textContent = "STEP 1: 鉄の重りを赤いスイッチに載せろ";
+        updateMissionUI();
       }
 
-      // ギミック2: 鍵穴判定
+      // --- G. 正面ギミック2: 鍵穴判定（シャッター開放＋スイッチ作動後） ---
       const key = bodies[1];
-      if (switchActivated && !doorUnlocked) {
-        const distKey = key.pos.distanceTo(KEYHOLE_POS);
-        if (distKey < 0.58) {
+      if (switchActivated && shutterOpen && !doorUnlocked) {
+        if (key.pos.distanceTo(KEYHOLE_POS) < 0.58) {
           keyInsertProgress += dt * 2.2;
           if (keyInsertProgress >= 1.0) {
             doorUnlocked = true;
-            grabbedBody = null;
+            grabbedTarget = null;
             sfx.playClear();
-            missionBadge.textContent = "CLEAR! 扉が開いた！";
+            updateMissionUI();
           }
         } else {
           keyInsertProgress = Math.max(0, keyInsertProgress - dt * 1.5);
@@ -1057,7 +1642,7 @@
       }
     }
 
-    // --- 6. 2択ジェスチャー＆快適化④: 視線ベース ソフト・ロックオン ---
+    // --- 7. 2択ジェスチャー＆カメラ視点連動ロックオン ---
     const medianX = new Median3Buffer();
     const medianY = new Median3Buffer();
     const medianZ = new Median3Buffer();
@@ -1096,48 +1681,65 @@
       return { palmSize, grabScore: Math.min(pinchNorm, fistNorm) };
     }
 
-    // カメラ視点上の重なり（NDC距離）を優先してロックオン対象を決定
-    function updateHoveredBody() {
-      const prevHovered = hoveredBody;
-      hoveredBody = null;
+    function isTargetInteractable(t) {
+      if (t.kind === "body") return !t.locked;
+      if (t.kind === "drawer") return t.unlocked && (!t.opened || bodies[0].inDrawer);
+      if (t.kind === "crank") return t.unlocked && !t.completed;
+      if (t.kind === "rail") return t.unlocked && !t.completed;
+      return false;
+    }
 
-      tmpCursorNdc.copy(handPos).project(camera);
+    function updateHoveredTarget() {
+      const prev = hoveredTarget;
+      hoveredTarget = null;
+
+      tmpCursorNdc.copy(cursorMesh.position).project(camera);
       let bestScore = Infinity;
 
-      for (let i = 0; i < bodies.length; i++) {
-        const b = bodies[i];
-        if (b.locked) continue;
+      for (let i = 0; i < lockableTargets.length; i++) {
+        const t = lockableTargets[i];
+        if (!isTargetInteractable(t)) continue;
 
-        tmpBodyNdc.copy(b.pos).project(camera);
-        const screenDist = Math.hypot(tmpCursorNdc.x - tmpBodyNdc.x, tmpCursorNdc.y - tmpBodyNdc.y);
-        const dist3d = handPos.distanceTo(b.pos);
+        tmpTargetNdc.copy(t.pos).project(camera);
+        // カメラ背後の対象は無視
+        if (tmpTargetNdc.z > 1.0) continue;
 
-        // 画面上でカーソルが重なっていれば奥行き誤差を広く許容してロックオン
-        const inViewCone = screenDist < config.lockAssistNdc && dist3d < 3.6;
+        const screenDist = Math.hypot(tmpCursorNdc.x - tmpTargetNdc.x, tmpCursorNdc.y - tmpTargetNdc.y);
+        const dist3d = cursorMesh.position.distanceTo(t.pos);
+
+        const inViewCone = screenDist < config.lockAssistNdc && dist3d < 4.2;
         const inNearSphere = dist3d < 1.15;
 
         if (inViewCone || inNearSphere) {
           const score = screenDist * 2.4 + dist3d * 0.22;
           if (score < bestScore) {
             bestScore = score;
-            hoveredBody = b;
+            hoveredTarget = t;
           }
         }
       }
 
-      if (hoveredBody && hoveredBody !== prevHovered) {
-        sfx.playHover();
-      }
+      if (hoveredTarget && hoveredTarget !== prev) sfx.playHover();
 
+      // ホバー・掴み中のハイライト色更新
       weightMat.color.setHex(
-        (grabbedBody === bodies[0] || hoveredBody === bodies[0]) ? 0xfbbf24 : 0x94a3b8
+        bodies[0].locked ? 0x64748b : ((grabbedTarget === bodies[0] || hoveredTarget === bodies[0]) ? 0xfbbf24 : 0x94a3b8)
       );
       keyMat.color.setHex(
-        bodies[1].locked ? 0x64748b : ((grabbedBody === bodies[1] || hoveredBody === bodies[1]) ? 0xfef08a : 0xfacc15)
+        bodies[1].locked ? 0x64748b : ((grabbedTarget === bodies[1] || hoveredTarget === bodies[1]) ? 0xfef08a : 0xfacc15)
       );
+      if (railState.unlocked && !railState.completed) {
+        railKnobMat.color.setHex((grabbedTarget === railState || hoveredTarget === railState) ? 0xfbbf24 : 0x38bdf8);
+      }
+      if (crankState.unlocked && !crankState.completed) {
+        crankKnobMat.color.setHex((grabbedTarget === crankState || hoveredTarget === crankState) ? 0xfbbf24 : 0x38bdf8);
+      }
+      if (drawerState.unlocked && !drawerState.opened) {
+        drawerHandleMat.color.setHex((grabbedTarget === drawerState || hoveredTarget === drawerState) ? 0xfbbf24 : 0x38bdf8);
+      }
     }
 
-    // --- 7. Worker 制御・推論結果反映 ---
+    // --- 8. Worker 制御・推論結果反映 ---
     const inferPerf = new RateTracker(1500, 48);
     const renderPerf = new RateTracker(1000, 120);
     const physicsPerf = new RateTracker(1000, 120);
@@ -1180,6 +1782,11 @@
         `MP(${activeDelegate}): <b>${iStats.fps > 0 ? iStats.fps.toFixed(1) : "--"}</b> fps [${modeTag}] | 推論: <b>${iStats.avg > 0 ? iStats.avg.toFixed(0) : "--"}</b> ms<br />` +
         `3D: <b>${rStats.fps > 0 ? rStats.fps.toFixed(1) : "--"}</b> fps | 物理: ${pStats.avg.toFixed(2)} ms`;
 
+      // コンパス表示（左=-60°, 正面=0°, 右=+60°）
+      const viewDeg = Math.round(-THREE.MathUtils.radToDeg(cameraYaw));
+      const areaLabel = viewDeg <= -25 ? "左壁" : (viewDeg >= 25 ? "右壁" : "正面");
+      compassBadge.textContent = `${areaLabel} ${viewDeg > 0 ? "+" : ""}${viewDeg}°`;
+
       if (pendingInfoText !== renderedInfoText) {
         info.textContent = pendingInfoText;
         renderedInfoText = pendingInfoText;
@@ -1218,12 +1825,11 @@
         hasDetectedHand = true;
         handLostStartTime = null;
 
-        // 快適化③: 指先ではなく「手のひら重心（手首・人差し指付け根・小指付け根）」を基準点に採用
+        // 手のひら重心（手首・人差し指付け根・小指付け根）
         const palmX = (hand[0].x + hand[5].x + hand[17].x) / 3;
         const palmY = (hand[0].y + hand[5].y + hand[17].y) / 3;
         const { palmSize, grabScore } = computeGrabSignal(hand, msg.worldLandmarks, msg.aspect);
 
-        // 1秒キャリブレーション実行中
         if (calib.active) {
           if (calib.startTime === 0) calib.startTime = captureTime;
           calib.sumX += palmX;
@@ -1244,7 +1850,7 @@
             calibBanner.classList.remove("visible");
             resetSmoothing();
             sfx.playCalibDone();
-            setBadge("idle", "キャリブ完了：パーで探索");
+            setBadge("idle", "キャリブ完了：パーで左右端へパン");
             pendingInfoText = `姿勢登録完了（基準手サイズ: ${calib.basePalmSize.toFixed(3)}）`;
           }
 
@@ -1252,24 +1858,18 @@
           return;
         }
 
-        // キャリブレーション済みの楽な姿勢を原点として部屋空間へマッピング
+        const tSec = captureTime / 1000;
+        const rawNormX = THREE.MathUtils.clamp((calib.centerX - palmX) / 0.24, -1.0, 1.0);
+        const rawLocalY = (calib.centerY - palmY) * 4.9;
         const depthRatio = calib.basePalmSize / palmSize;
         const depthSign = invertDepthToggle.checked ? 1 : -1;
-        const rawZ = THREE.MathUtils.clamp(-0.5 + Math.log2(depthRatio) * config.depthGain * depthSign, -3.7, 2.1);
+        const rawDepthDist = THREE.MathUtils.clamp(3.45 + Math.log2(depthRatio) * config.depthGain * depthSign, 1.5, 5.95);
 
-        const tSec = captureTime / 1000;
-        const fz = filterZ.filter(medianZ.push(rawZ), tSec);
-        const perspScale = (camera.position.z - fz) / camera.position.z;
-
-        // 狭い腕の動きで部屋全体へ届くように少し広めのゲインを設定
-        const rawX = (calib.centerX - palmX) * 7.2 * perspScale;
-        const rawY = (calib.centerY - palmY) * 5.0 * perspScale;
-
-        const fx = THREE.MathUtils.clamp(filterX.filter(medianX.push(rawX), tSec), -3.0, 3.0);
-        const fy = THREE.MathUtils.clamp(filterY.filter(medianY.push(rawY), tSec), -1.8, 2.2);
+        latestNormX = THREE.MathUtils.clamp(filterX.filter(medianX.push(rawNormX), tSec), -1.0, 1.0);
+        latestLocalY = filterY.filter(medianY.push(rawLocalY), tSec);
+        latestDepthDist = filterZ.filter(medianZ.push(rawDepthDist), tSec);
         const fGrab = filterGrab.filter(medianGrabScore.push(grabScore), tSec);
 
-        handPos.set(fx, fy, fz);
         cursorMesh.visible = true;
         cursorShadow.visible = true;
 
@@ -1279,42 +1879,43 @@
           isHandClosed = false;
         }
 
-        if (grabbedBody) {
+        if (grabbedTarget) {
           if (!isHandClosed) {
             if (releaseStartTime === null) releaseStartTime = captureTime;
             if (captureTime - releaseStartTime >= config.releaseMs) {
-              // そっと置き完了: 水平速度を大幅カットして真下へ落とす
-              grabbedBody.vel.x *= 0.15;
-              grabbedBody.vel.z *= 0.15;
-              grabbedBody.vel.y = Math.min(grabbedBody.vel.y, 0);
-              grabbedBody = null;
+              if (grabbedTarget.kind === "body") {
+                grabbedTarget.vel.x *= 0.15;
+                grabbedTarget.vel.z *= 0.15;
+                grabbedTarget.vel.y = Math.min(grabbedTarget.vel.y, 0);
+              }
+              grabbedTarget = null;
               releaseStartTime = null;
               sfx.playRelease();
-              setBadge("idle", "パー（開く）：探索中");
+              setBadge("idle", "パー（開く）：探索・パン可能");
             } else {
-              setBadge("hold", `そっと置き準備中...`);
+              setBadge("hold", "そっと置き準備中...");
             }
           } else {
             releaseStartTime = null;
-            setBadge("grab", `掴み中：${grabbedBody.name}`);
+            setBadge("grab", `操作中：${grabbedTarget.name}`);
           }
         } else {
-          updateHoveredBody();
-          if (isHandClosed && hoveredBody) {
-            grabbedBody = hoveredBody;
+          if (isHandClosed && hoveredTarget) {
+            grabbedTarget = hoveredTarget;
             releaseStartTime = null;
             sfx.playGrab();
-            setBadge("grab", `掴み中：${grabbedBody.name}`);
-          } else if (hoveredBody) {
-            setBadge("idle", `ロックオン中（${hoveredBody.name}）：握って掴む`);
+            setBadge("grab", `操作中：${grabbedTarget.name}`);
+          } else if (hoveredTarget) {
+            setBadge("idle", `ロックオン（${hoveredTarget.name}）：握って操作`);
+          } else if (Math.abs(latestNormX) > config.panDeadzone && !isHandClosed) {
+            setBadge("idle", latestNormX < 0 ? "パー：左へカメラパン中" : "パー：右へカメラパン中");
           } else {
-            setBadge("idle", isHandClosed ? "グー（対象外）" : "パー（開く）：移動");
+            setBadge("idle", isHandClosed ? "グー（対象外）" : "パー（開く）：探索・ボタン押下");
           }
         }
 
-        pendingInfoText = `手のひら重心(${fx.toFixed(1)}, ${fy.toFixed(1)}, ${fz.toFixed(1)}) | 掴み度:${(1 - fGrab).toFixed(2)}`;
+        pendingInfoText = `横位置normX:${latestNormX.toFixed(2)} | 奥行き距離:${latestDepthDist.toFixed(2)} | 掴み度:${(1 - fGrab).toFixed(2)}`;
       } else if (calib.active) {
-        // キャリブ中に手が消えたらカウントをリセットして待機
         calib.startTime = 0;
         calib.samples = 0;
         calib.sumX = 0;
@@ -1325,15 +1926,13 @@
       } else if (hasDetectedHand) {
         if (handLostStartTime === null) handLostStartTime = captureTime;
         const elapsed = captureTime - handLostStartTime;
-
         if (elapsed <= config.handLostMs) {
-          const remain = Math.max(0, Math.round(config.handLostMs - elapsed));
-          setBadge("hold", `ロスト猶予（空中静止 ${remain}ms）`);
+          setBadge("hold", `ロスト猶予（空中静止 ${Math.max(0, Math.round(config.handLostMs - elapsed))}ms）`);
           pendingInfoText = "手の角度が外れました：手のひらをカメラへ戻してください";
         } else {
           hasDetectedHand = false;
-          grabbedBody = null;
-          hoveredBody = null;
+          grabbedTarget = null;
+          hoveredTarget = null;
           isHandClosed = false;
           cursorMesh.visible = false;
           cursorShadow.visible = false;
@@ -1412,19 +2011,14 @@
       createImageBitmap(video)
         .then((bitmap) => {
           frameCapturePending = false;
-          if (!workerReady || !inferWorker) {
-            bitmap.close();
-            return;
-          }
+          if (!workerReady || !inferWorker) { bitmap.close(); return; }
           workerBusy = true;
           inferWorker.postMessage({ type: "infer", bitmap, captureTime, aspect }, [bitmap]);
         })
-        .catch(() => {
-          frameCapturePending = false;
-        });
+        .catch(() => { frameCapturePending = false; });
     }
 
-    // --- 8. メインループ（30fps描画 ＋ 30Hz固定カスタム物理） ---
+    // --- 9. メインループ（30fps描画 ＋ カメラパン ＋ ローカル→ワールド変換 ＋ 物理） ---
     function animate() {
       const now = performance.now();
 
@@ -1435,37 +2029,47 @@
           lastRenderTime = now;
           renderPerf.record(now);
 
-          cursorMesh.position.lerp(handPos, 0.45);
+          // 1) カメラパン更新＆向き基準で手のワールド座標を算出
+          updateCameraPan(FIXED_PHYSICS_DT, now);
+          computeWorldHandFromLocal(handWorldPos);
+          cursorMesh.position.lerp(handWorldPos, 0.48);
+
           if (cursorShadow.visible) {
             const cGround = getSupportY(cursorMesh.position.x, cursorMesh.position.z, cursorMesh.position.y);
             cursorShadow.position.set(cursorMesh.position.x, cGround + 0.01, cursorMesh.position.z);
           }
 
+          // 2) 未掴み時は現在のカメラ視点でロックオン対象を毎フレーム更新
+          if (!grabbedTarget && hasDetectedHand && !calib.active) {
+            updateHoveredTarget();
+          }
+
+          // 3) 物理・全ギミックステップ
           const p0 = performance.now();
-          stepPhysics(FIXED_PHYSICS_DT, now);
+          stepGimmicksAndPhysics(FIXED_PHYSICS_DT, now);
           physicsPerf.record(now, performance.now() - p0);
 
-          // 予告線（ロックオン中＝水色）＆ 念動力ビーム（掴み中＝オレンジ）
-          if (grabbedBody) {
+          // 4) 予告線（水色）＆ 念動力ビーム（オレンジ）
+          if (grabbedTarget) {
             tetherLine.visible = true;
             tetherMat.color.setHex(0xf97316);
             tetherMat.opacity = 0.95;
             const attr = tetherLine.geometry.attributes.position;
             attr.setXYZ(0, cursorMesh.position.x, cursorMesh.position.y, cursorMesh.position.z);
-            attr.setXYZ(1, grabbedBody.pos.x, grabbedBody.pos.y, grabbedBody.pos.z);
+            attr.setXYZ(1, grabbedTarget.pos.x, grabbedTarget.pos.y, grabbedTarget.pos.z);
             attr.needsUpdate = true;
             lockRingMesh.visible = false;
-          } else if (hoveredBody && cursorMesh.visible && !calib.active) {
+          } else if (hoveredTarget && cursorMesh.visible && !calib.active) {
             tetherLine.visible = true;
             tetherMat.color.setHex(0x38bdf8);
             tetherMat.opacity = 0.55;
             const attr = tetherLine.geometry.attributes.position;
             attr.setXYZ(0, cursorMesh.position.x, cursorMesh.position.y, cursorMesh.position.z);
-            attr.setXYZ(1, hoveredBody.pos.x, hoveredBody.pos.y, hoveredBody.pos.z);
+            attr.setXYZ(1, hoveredTarget.pos.x, hoveredTarget.pos.y, hoveredTarget.pos.z);
             attr.needsUpdate = true;
 
             lockRingMesh.visible = true;
-            lockRingMesh.position.copy(hoveredBody.pos);
+            lockRingMesh.position.copy(hoveredTarget.pos);
             lockRingMesh.lookAt(camera.position);
             lockRingMesh.scale.setScalar(1.0 + Math.sin(now * 0.01) * 0.08);
           } else {
@@ -1486,16 +2090,10 @@
       sfx.enabled = sfxToggle.checked;
       if (sfx.enabled) sfx.unlock();
     });
-
-    invertDepthToggle.addEventListener("change", () => {
-      medianZ.reset();
-      filterZ.reset();
-    });
-
+    invertDepthToggle.addEventListener("change", () => { medianZ.reset(); filterZ.reset(); });
     previewToggle.addEventListener("change", () => {
       video.classList.toggle("preview-hidden", !previewToggle.checked);
     });
-
     delegateSelect.addEventListener("change", async () => {
       if (!inferWorker) return;
       const next = delegateSelect.value;
@@ -1521,6 +2119,8 @@
       await new Promise((resolve) => (video.onloadeddata = resolve));
     }
 
+    updateCameraPose();
+    resetGame();
     renderer.render(scene, camera);
 
     startBtn.addEventListener("click", async () => {
@@ -1534,7 +2134,6 @@
         ]);
         resetGame();
         calibBtn.disabled = false;
-        // 起動直後に自動で1秒キャリブレーションを開始
         startCalibration();
         pendingInfoText = `稼働中（Worker:${activeDelegate}）`;
         if (!animStarted) {
