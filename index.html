@@ -711,7 +711,7 @@
     const btnZPositions = [-1.65, -1.15, -0.65];
     for (let i = 0; i < 3; i++) {
       const bz = btnZPositions[i];
-      const by = 0.55;
+      const by = 1.25;
       const frame = new THREE.Mesh(
         new THREE.BoxGeometry(0.10, 0.38, 0.38),
         new THREE.MeshLambertMaterial({ color: 0x334155 })
@@ -1356,7 +1356,8 @@
 
     function stepGimmicksAndPhysics(dt, nowMs) {
       // --- A. 右壁: 連動壁ボタン（パー押し当て・0.20秒維持） ---
-      if (!buttonsDone && hasDetectedHand && !calib.active && !isHandClosed && !grabbedTarget) {
+      const inPanZone = Math.abs(latestNormX) > config.panDeadzone;
+      if (!buttonsDone && hasDetectedHand && !calib.active && !isHandClosed && !grabbedTarget && !inPanZone) {
         tmpCursorNdc.copy(cursorMesh.position).project(camera);
         let allOn = true;
         for (let i = 0; i < wallButtons.length; i++) {
