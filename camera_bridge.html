@@ -1,0 +1,379 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <title>Hand Camera Bridge (構成B カメラ小窓)</title>
+  <style>
+    body {
+      font-family: sans-serif; margin: 10px;
+      background: #14171f; color: #e2e8f0; font-size: 13px;
+    }
+    h3 { margin: 0 0 8px 0; font-size: 14px; color: #38bdf8; }
+    .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 8px; }
+    button, select {
+      background: #232730; color: #f1f5f9;
+      border: 1px solid #475569; border-radius: 4px; padding: 5px 10px; cursor: pointer;
+    }
+    button:hover { background: #334155; }
+    button:disabled { opacity: 0.5; cursor: default; }
+    #startBtn { border-color: #38bdf8; color: #bae6fd; }
+    .status-box {
+      padding: 8px 10px; border-radius: 6px; margin-bottom: 8px;
+      background: #1e293b; border: 1px solid #475569;
+      font-family: monospace; font-size: 12px; line-height: 1.5;
+    }
+    .status-box.ok { border-color: #22c55e; }
+    .status-box.err { border-color: #ef4444; color: #fecaca; }
+    #video {
+      width: 240px; height: 180px; display: block;
+      background: #000; border: 1px solid #475569; border-radius: 4px;
+      transform: scaleX(-1); margin-bottom: 8px;
+    }
+    .note { font-size: 11px; color: #94a3b8; line-height: 1.45; }
+  </style>
+</head>
+<body>
+  <h3>構成B カメラ推論ブリッジ</h3>
+  <div id="connBox" class="status-box">GAS 親画面との接続確認中...</div>
+
+  <div class="row">
+    <button id="startBtn">カメラ＋推論を開始</button>
+    <button id="pingBtn">テスト信号送信</button>
+    <select id="delegateSelect">
+      <option value="GPU" selected>GPU</option>
+      <option value="CPU">CPU (競合回避)</option>
+    </select>
+  </div>
+
+  <video id="video" autoplay playsinline muted></video>
+  <div id="perfBox" class="status-box">待機中（推論未開始）</div>
+  <div class="note">
+    ※ この小窓は最小化せず、画面の隅に少し見えた状態で残してください（Chromebook の省電力停止を防ぐため）。
+  </div>
+
+  <script>
+    const ACTIVE_INFER_INTERVAL_MS = 100;
+    const IDLE_INFER_INTERVAL_MS = 260;
+    const MIN_COOLDOWN_MS = 35;
+
+    const connBox = document.getElementById("connBox");
+    const perfBox = document.getElementById("perfBox");
+    const startBtn = document.getElementById("startBtn");
+    const pingBtn = document.getElementById("pingBtn");
+    const delegateSelect = document.getElementById("delegateSelect");
+    const video = document.getElementById("video");
+
+    // --- 1. GAS 親画面のオリジン検証（*.googleusercontent.com 対応） ---
+    const params = new URLSearchParams(location.search);
+    const rawParentOrigin = params.get("parentOrigin") || "";
+    const ALLOWED_PARENT_RE =
+      /^https:\/\/([a-z0-9-]+\.)?googleusercontent\.com$|^https:\/\/script\.google\.com$|^https:\/\/[a-z0-9-]+\.github\.io$|^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i;
+
+    const targetOrigin = ALLOWED_PARENT_RE.test(rawParentOrigin) ? rawParentOrigin : "";
+    let ackReceived = false;
+
+    function sendToParent(payload) {
+      if (!window.opener || window.opener.closed) {
+        connBox.className = "status-box err";
+        connBox.textContent = "エラー: 親ウィンドウ(GAS)への参照がありません。\nGAS側のボタンから開き直してください。";
+        return false;
+      }
+      if (!targetOrigin) {
+        connBox.className = "status-box err";
+        connBox.textContent = "エラー: parentOrigin パラメータが不正または未指定です。";
+        return false;
+      }
+      window.opener.postMessage(payload, targetOrigin);
+      return true;
+    }
+
+    window.addEventListener("message", (e) => {
+      if (e.origin !== targetOrigin) return;
+      if (e.data && e.data.type === "GAS_ACK") {
+        ackReceived = true;
+        connBox.className = "status-box ok";
+        connBox.textContent = `GAS 親画面と双方向接続OK\n送信先: ${targetOrigin}`;
+      }
+    });
+
+    // 起動直後にハンドシェイク送信
+    if (sendToParent({ type: "BRIDGE_READY", sentAt: Date.now() })) {
+      connBox.textContent = `接続要求を送信済み（応答待ち）\n送信先: ${targetOrigin}`;
+    }
+
+    pingBtn.addEventListener("click", () => {
+      const ok = sendToParent({
+        type: "HAND_FRAME",
+        isTest: true,
+        sentAt: Date.now(),
+        captureTime: performance.now(),
+        durationMs: 0,
+        delegate: "TEST",
+        hasHand: true,
+        palmX: 0.3 + Math.random() * 0.4,
+        palmY: 0.3 + Math.random() * 0.4,
+        palmSize: 0.17,
+        grabScore: Math.random() < 0.5 ? 0.1 : 0.9
+      });
+      if (ok) perfBox.textContent = "テスト座標を 1 フレーム送信しました";
+    });
+
+    // --- 2. MediaPipe 推論専用 Web Worker（MIMEチェック回避済み） ---
+    const WORKER_SOURCE = [
+      'const WASM_ROOT = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm";',
+      'const BUNDLE_URL = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.cjs";',
+      'const MODEL_PATH = "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task";',
+      'let visionPkg = null;',
+      'let vision = null;',
+      'let handLandmarker = null;',
+      'let lastMpTimestamp = 0;',
+      'let currentDelegate = "GPU";',
+      '',
+      'async function loadVisionPkg() {',
+      '  if (visionPkg) return visionPkg;',
+      '  self.exports = {};',
+      '  self.module = { exports: self.exports };',
+      '  const res = await fetch(BUNDLE_URL);',
+      '  if (!res.ok) throw new Error("vision_bundle.cjs 取得失敗 (HTTP " + res.status + ")");',
+      '  const code = await res.text();',
+      '  const blobUrl = URL.createObjectURL(new Blob([code], { type: "text/javascript" }));',
+      '  try { importScripts(blobUrl); } finally { URL.revokeObjectURL(blobUrl); }',
+      '  visionPkg = (self.module && self.module.exports && self.module.exports.HandLandmarker) ? self.module.exports : self.exports;',
+      '  return visionPkg;',
+      '}',
+      '',
+      'async function createLandmarker(delegate) {',
+      '  const pkg = await loadVisionPkg();',
+      '  if (handLandmarker) { handLandmarker.close(); handLandmarker = null; }',
+      '  if (!vision) vision = await pkg.FilesetResolver.forVisionTasks(WASM_ROOT);',
+      '  return pkg.HandLandmarker.createFromOptions(vision, {',
+      '    baseOptions: { modelAssetPath: MODEL_PATH, delegate: delegate },',
+      '    runningMode: "VIDEO",',
+      '    numHands: 1',
+      '  });',
+      '}',
+      '',
+      'self.onmessage = async function (e) {',
+      '  const msg = e.data;',
+      '  if (msg.type === "init") {',
+      '    const requested = msg.delegate || "GPU";',
+      '    let fallback = false;',
+      '    try {',
+      '      handLandmarker = await createLandmarker(requested);',
+      '      currentDelegate = requested;',
+      '    } catch (err) {',
+      '      if (requested === "GPU") {',
+      '        try {',
+      '          handLandmarker = await createLandmarker("CPU");',
+      '          currentDelegate = "CPU";',
+      '          fallback = true;',
+      '        } catch (cpuErr) {',
+      '          self.postMessage({ type: "error", message: cpuErr.message || String(cpuErr) });',
+      '          return;',
+      '        }',
+      '      } else {',
+      '        self.postMessage({ type: "error", message: err.message || String(err) });',
+      '        return;',
+      '      }',
+      '    }',
+      '    self.postMessage({ type: "ready", delegate: currentDelegate, fallback: fallback });',
+      '    return;',
+      '  }',
+      '',
+      '  if (msg.type === "infer") {',
+      '    const bitmap = msg.bitmap;',
+      '    if (!handLandmarker) {',
+      '      if (bitmap) bitmap.close();',
+      '      self.postMessage({ type: "dropped" });',
+      '      return;',
+      '    }',
+      '    try {',
+      '      const t0 = performance.now();',
+      '      const mpTs = Math.max(Math.floor(msg.captureTime), lastMpTimestamp + 1);',
+      '      lastMpTimestamp = mpTs;',
+      '      const res = handLandmarker.detectForVideo(bitmap, mpTs);',
+      '      const durationMs = performance.now() - t0;',
+      '      const landmarks = (res.landmarks && res.landmarks.length > 0) ? res.landmarks[0] : null;',
+      '      const worldLandmarks = (res.worldLandmarks && res.worldLandmarks.length > 0) ? res.worldLandmarks[0] : null;',
+      '      self.postMessage({',
+      '        type: "result",',
+      '        captureTime: msg.captureTime,',
+      '        aspect: msg.aspect,',
+      '        durationMs: durationMs,',
+      '        landmarks: landmarks,',
+      '        worldLandmarks: worldLandmarks',
+      '      });',
+      '    } catch (err) {',
+      '      self.postMessage({ type: "inferError", message: err.message || String(err) });',
+      '    } finally {',
+      '      if (bitmap) bitmap.close();',
+      '    }',
+      '  }',
+      '};'
+    ].join("\n");
+
+    let inferWorker = null;
+    let workerReady = false;
+    let workerBusy = false;
+    let frameCapturePending = false;
+    let activeDelegate = delegateSelect.value;
+    let pendingInitResolve = null;
+    let pendingInitReject = null;
+
+    let nextInferAllowedTime = 0;
+    let lastVideoTime = -1;
+    let sentCount = 0;
+    let lastPerfUpdate = 0;
+    let pollTimerId = null;
+
+    function clamp01(v) { return v < 0 ? 0 : (v > 1 ? 1 : v); }
+
+    function extractCompactHand(hand, worldHand, aspect) {
+      const wrist = hand[0];
+      const thumbTip = hand[4];
+      const indexTip = hand[8];
+      const midMcp = hand[9];
+
+      const palmX = (hand[0].x + hand[5].x + hand[17].x) / 3;
+      const palmY = (hand[0].y + hand[5].y + hand[17].y) / 3;
+      const palmSize = Math.max(Math.hypot((wrist.x - midMcp.x) * aspect, wrist.y - midMcp.y), 0.05);
+
+      const pinchDist = Math.hypot((thumbTip.x - indexTip.x) * aspect, thumbTip.y - indexTip.y);
+      const pinchRatio = pinchDist / palmSize;
+
+      const pts = worldHand || hand;
+      const w = pts[0];
+      const d = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
+      const rIdx = d(w, pts[8]) / Math.max(d(w, pts[6]), 1e-4);
+      const rMid = d(w, pts[12]) / Math.max(d(w, pts[10]), 1e-4);
+      const rRing = d(w, pts[16]) / Math.max(d(w, pts[14]), 1e-4);
+      const avgCurl = (rIdx + rMid + rRing) / 3;
+
+      const pinchNorm = clamp01((pinchRatio - 0.25) / 0.35);
+      const fistNorm = clamp01((avgCurl - 0.92) / 0.30);
+      return { palmX, palmY, palmSize, grabScore: Math.min(pinchNorm, fistNorm) };
+    }
+
+    function initWorker(delegate) {
+      if (!inferWorker) {
+        const blob = new Blob([WORKER_SOURCE], { type: "text/javascript" });
+        const url = URL.createObjectURL(blob);
+        inferWorker = new Worker(url);
+        URL.revokeObjectURL(url);
+
+        inferWorker.onmessage = (e) => {
+          const msg = e.data;
+          if (msg.type === "ready") {
+            workerReady = true;
+            workerBusy = false;
+            activeDelegate = msg.delegate;
+            delegateSelect.value = msg.delegate;
+            delegateSelect.disabled = false;
+            if (pendingInitResolve) { pendingInitResolve(msg); pendingInitResolve = null; pendingInitReject = null; }
+          } else if (msg.type === "error") {
+            workerReady = false;
+            workerBusy = false;
+            delegateSelect.disabled = false;
+            if (pendingInitReject) { pendingInitReject(new Error(msg.message)); pendingInitResolve = null; pendingInitReject = null; }
+          } else if (msg.type === "result") {
+            workerBusy = false;
+            const now = performance.now();
+            const hasHand = Boolean(msg.landmarks);
+            const payload = {
+              type: "HAND_FRAME",
+              sentAt: Date.now(),
+              captureTime: msg.captureTime,
+              durationMs: msg.durationMs,
+              delegate: activeDelegate,
+              hasHand: hasHand
+            };
+            if (hasHand) {
+              Object.assign(payload, extractCompactHand(msg.landmarks, msg.worldLandmarks, msg.aspect));
+            }
+            sendToParent(payload);
+            sentCount++;
+
+            const interval = hasHand ? ACTIVE_INFER_INTERVAL_MS : IDLE_INFER_INTERVAL_MS;
+            nextInferAllowedTime = Math.max(msg.captureTime + interval, now + MIN_COOLDOWN_MS);
+
+            if (now - lastPerfUpdate >= 350) {
+              lastPerfUpdate = now;
+              perfBox.textContent =
+                `送信中 [${activeDelegate}] | 推論: ${msg.durationMs.toFixed(0)} ms\n` +
+                `状態: ${hasHand ? "手検出あり" : "未検出(省電力)"} | 累計送信: ${sentCount}`;
+            }
+          } else if (msg.type === "dropped" || msg.type === "inferError") {
+            workerBusy = false;
+          }
+        };
+      }
+
+      workerReady = false;
+      delegateSelect.disabled = true;
+      return new Promise((resolve, reject) => {
+        pendingInitResolve = resolve;
+        pendingInitReject = reject;
+        inferWorker.postMessage({ type: "init", delegate });
+      });
+    }
+
+    // 非アクティブ時も止まらないよう requestAnimationFrame ではなくタイマーで回す
+    function dispatchTick() {
+      if (!workerReady || workerBusy || frameCapturePending || video.readyState < 2) return;
+      const now = performance.now();
+      if (now < nextInferAllowedTime) return;
+      if (video.currentTime === lastVideoTime) return;
+
+      lastVideoTime = video.currentTime;
+      frameCapturePending = true;
+      const captureTime = now;
+      const aspect = (video.videoWidth && video.videoHeight) ? (video.videoWidth / video.videoHeight) : (4 / 3);
+
+      createImageBitmap(video)
+        .then((bitmap) => {
+          frameCapturePending = false;
+          if (!workerReady || !inferWorker) { bitmap.close(); return; }
+          workerBusy = true;
+          inferWorker.postMessage({ type: "infer", bitmap, captureTime, aspect }, [bitmap]);
+        })
+        .catch(() => { frameCapturePending = false; });
+    }
+
+    async function startCamera() {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          width: { ideal: 256, max: 320 },
+          height: { ideal: 192, max: 240 },
+          frameRate: { ideal: 10, max: 15 }
+        },
+        audio: false
+      });
+      video.srcObject = stream;
+      await new Promise((resolve) => (video.onloadeddata = resolve));
+    }
+
+    delegateSelect.addEventListener("change", async () => {
+      if (!inferWorker) return;
+      perfBox.textContent = `Workerを ${delegateSelect.value} へ切替中...`;
+      try {
+        await initWorker(delegateSelect.value);
+      } catch (err) {
+        perfBox.textContent = `切替エラー: ${err.message}`;
+      }
+    });
+
+    startBtn.addEventListener("click", async () => {
+      startBtn.disabled = true;
+      perfBox.textContent = "カメラ起動＆Worker読み込み中...";
+      try {
+        await Promise.all([initWorker(delegateSelect.value), startCamera()]);
+        if (!pollTimerId) pollTimerId = setInterval(dispatchTick, 30);
+        perfBox.textContent = `稼働開始 [${activeDelegate}]（GAS画面へデータ送信中）`;
+      } catch (err) {
+        perfBox.textContent = `起動エラー: ${err.message}`;
+        startBtn.disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>
